@@ -1,0 +1,34 @@
+Manifest-Version: 1.0
+Bundle-ManifestVersion: 2
+Bundle-Name: DBeaver ADBC Model
+Bundle-SymbolicName: org.jkiss.dbeaver.ext.adbc;singleton:=true
+Bundle-Version: 1.0.0.qualifier
+Bundle-Release-Date: 20261130
+Require-Bundle: org.jkiss.dbeaver.model
+Import-Package: org.jkiss.code,
+ org.osgi.framework,
+ sun.misc;resolution:=optional
+Bundle-ClassPath: .,
+ lib/adbc-core-0.25.0.jar,
+ lib/adbc-driver-jni-0.25.0.jar,
+ lib/adbc-driver-manager-0.25.0.jar,
+ lib/arrow-c-data-19.0.0.jar,
+ lib/arrow-format-19.0.0.jar,
+ lib/arrow-memory-core-19.0.0.jar,
+ lib/arrow-memory-unsafe-19.0.0.jar,
+ lib/arrow-vector-19.0.0.jar,
+ lib/flatbuffers-java-25.2.10.jar,
+ lib/jackson-annotations-2.21.jar,
+ lib/jackson-core-2.21.0.jar,
+ lib/jackson-databind-2.21.0.jar,
+ lib/jackson-datatype-jsr310-2.21.0.jar,
+ lib/commons-codec-1.21.0.jar,
+ lib/slf4j-api-2.0.17.jar
+Bundle-ActivationPolicy: lazy
+Bundle-RequiredExecutionEnvironment: JavaSE-21
+Bundle-Vendor: DBeaver Corp
+Export-Package: org.jkiss.dbeaver.ext.adbc,
+ org.jkiss.dbeaver.ext.adbc.arrow,
+ org.jkiss.dbeaver.ext.adbc.model
+Bundle-Localization: OSGI-INF/l10n/bundle
+Automatic-Module-Name: org.jkiss.dbeaver.ext.adbc

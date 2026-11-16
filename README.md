@@ -1,0 +1,111 @@
+# dbeaver-adbc-demo
+
+Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
+
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Bundled drivers: `adbc_duckdb`, `adbc_sqlite`, `adbc_custom`.
+
+Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
+
+## Layout
+
+- `plugin/org.jkiss.dbeaver.ext.adbc/`: plugin sources (no jars). `arrow/` is the JNI connection, Arrow-to-Java value mapping and `GetObjects` parser; `model/` is the DBeaver data source, session, statement, result set and navigator objects.
+- `dbeaver-adbc-plugin.patch`: `git` diff against `d1c64ba` (plugin sources plus one `<module>` line in `plugins/pom.xml`). The patch does not include `lib/*.jar` or `icons/`.
+- `bench/`: harness sources, `run_bench.sh`, `report.py`, results (`BENCH.md`, `bench.json`, `parity-*.json`).
+- `screenshots/`: SQL editor grid, navigator, and table editor taken from a local CE build under Xvfb.
+- `scripts/fetch-plugin-libs.sh`: downloads the Arrow / ADBC Java jars into `lib/` (Maven Central).
+
+## Apply the patch and build
+
+Needs JDK 21 and Maven. DBeaver also expects [dbeaver-common](https://github.com/dbeaver/dbeaver-common) and [datadam-api](https://github.com/dbeaver/datadam-api) as sibling clones.
+
+```bash
+git clone https://github.com/dbeaver/dbeaver.git
+git clone https://github.com/dbeaver/dbeaver-common.git
+git clone https://github.com/dbeaver/datadam-api.git
+git -C dbeaver checkout d1c64bacdd0b57e30020b60376f62da78e2e521b
+
+# from this demo repo
+git -C dbeaver apply --check /path/to/dbeaver-adbc-demo/dbeaver-adbc-plugin.patch
+git -C dbeaver apply /path/to/dbeaver-adbc-demo/dbeaver-adbc-plugin.patch
+cp -a /path/to/dbeaver-adbc-demo/plugin/org.jkiss.dbeaver.ext.adbc/icons \
+      dbeaver/plugins/org.jkiss.dbeaver.ext.adbc/
+/path/to/dbeaver-adbc-demo/scripts/fetch-plugin-libs.sh \
+      dbeaver/plugins/org.jkiss.dbeaver.ext.adbc/lib
+
+export JAVA_HOME="${JAVA_HOME:-$(dirname $(dirname $(readlink -f $(which java))))}"
+# plugin only (seconds once the p2 cache is warm)
+mvn -f dbeaver/product/aggregate/pom.xml -B -T3 -DskipTests \
+    -pl :org.jkiss.utils,:org.jkiss.dbeaver.model,:org.jkiss.dbeaver.ext.adbc package
+# full CE product (a few minutes)
+mvn -f dbeaver/product/aggregate/pom.xml -B -T2 -DskipTests -Pproduct-dbeaver-ce package
+```
+
+After the product build, drop the plugin jar into the CE distribution and register it in `configuration/org.eclipse.equinox.simpleconfigurator/bundles.info` (see `scripts/install-plugin.sh`). Example connection string:
+
+```text
+./dbeaver -con "driver=adbc_duckdb|name=DuckDB via ADBC|database=/path/to/bench.duckdb|prop.adbc.driver=/path/to/libduckdb.so|connect=true|openConsole=true"
+```
+
+`adbc.driver`, `adbc.entrypoint` and `adbc.database-option` can be overridden per connection.
+
+## Benchmark
+
+Local box: 8 vCPU, 15 GB RAM, Linux x86_64, Temurin JDK 21.0.13. Generated 2026-11-16 14:18 (UTC+4). Every cell is the warm median of 5 measured rounds after 2 warmup rounds, each engine/shape/mode combination in a fresh JVM (`-Xms2g -Xmx2g`). RSS is process peak (`VmHWM`). Raw data: `bench/bench.json`.
+
+Same database file for both paths. DuckDB: JDBC `org.duckdb:duckdb_jdbc:2.0.0.1` vs ADBC `libduckdb.so` v2.0.0 (`duckdb_adbc_init`). SQLite: JDBC `org.xerial:sqlite-jdbc:3.54.1.0` vs ADBC `adbc-driver-sqlite` 1.13.0. Java ADBC: `adbc-driver-jni` 0.25.0, Arrow 19.0.0.
+
+Shapes are `SELECT * FROM <table>`: `narrow_1m` (1M rows × 4 numeric columns), `wide_1m` / `wide_100k` (11 mixed columns). Modes: (a) JDBC row-by-row typed getters; (b) ADBC Arrow batches only; (c) ADBC plus `Object[]` rows via `ArrowValues`; (c') the plugin path `AdbcDataSource` → `AdbcSession` → `AdbcStatement` → `AdbcResultSet` + `DBDValueHandler.fetchValueObject()`.
+
+### duckdb
+
+| shape | (a) JDBC row-by-row | (b) ADBC Arrow batches | (c) ADBC + Object[] rows | (c') ADBC via plugin DBCResultSet | (c')/(a) speedup |
+|---|---|---|---|---|---|
+| narrow_1m | 51 ms · RSS 504 MB | 16 ms · RSS 306 MB | 82 ms · RSS 578 MB | 96 ms · RSS 601 MB | 0.53x |
+| wide_1m | 997 ms · RSS 1539 MB | 85 ms · RSS 348 MB | 294 ms · RSS 1492 MB | 300 ms · RSS 1496 MB | 3.33x |
+| wide_100k | 149 ms · RSS 724 MB | 16 ms · RSS 271 MB | 41 ms · RSS 352 MB | 40 ms · RSS 369 MB | 3.67x |
+
+### sqlite
+
+| shape | (a) JDBC row-by-row | (b) ADBC Arrow batches | (c) ADBC + Object[] rows | (c') ADBC via plugin DBCResultSet | (c')/(a) speedup |
+|---|---|---|---|---|---|
+| narrow_1m | 524 ms · RSS 293 MB | 222 ms · RSS 222 MB | 284 ms · RSS 549 MB | 287 ms · RSS 569 MB | 1.82x |
+| wide_1m | 2178 ms · RSS 1326 MB | 729 ms · RSS 233 MB | 906 ms · RSS 1362 MB | 943 ms · RSS 1365 MB | 2.31x |
+| wide_100k | 247 ms · RSS 441 MB | 78 ms · RSS 177 MB | 100 ms · RSS 299 MB | 102 ms · RSS 322 MB | 2.43x |
+
+On wide, mixed-type results the plugin path beats JDBC by 3.3x–3.7x on DuckDB and 2.3x–2.4x on SQLite (997 → 300 ms and 2178 → 943 ms at 1M wide rows). Raw Arrow (b) is up to 12x faster than JDBC on DuckDB and keeps RSS around 350 MB instead of 1.5 GB. The exception is DuckDB `narrow_1m`: JDBC 51 ms vs plugin 96 ms, because DuckDB JDBC 2.x already fetches vectorized chunks and boxing four primitive columns costs more than JDBC getters.
+
+Full write-up, type-parity tables and reproduce steps: [`bench/BENCH.md`](bench/BENCH.md). Native driver libraries and generated `data/bench.duckdb` / `data/bench.sqlite` are not committed (they are large); `bench/fetch-native.sh` downloads `libduckdb.so` and `libadbc_driver_sqlite.so` into `bench/native/`. The harness needs the plugin jar plus `org.jkiss.dbeaver.model` and `org.jkiss.utils` from the DBeaver build (see `bench/run_bench.sh` and `bench/pom.xml`).
+
+## Type parity
+
+Values were compared after normalizing Java classes (for example `java.sql.Timestamp` vs `LocalDateTime`, or `BigDecimal` scale). Full output: `bench/parity-duckdb.json`, `bench/parity-sqlite.json`.
+
+On DuckDB, numeric, decimal, string, binary, boolean, date, timestamp and nested (list/struct/map) columns matched for the 100k-wide table (100,000 rows). Known representation differences, not value errors:
+
+- `TIME`: JDBC `13:45:30` vs ADBC `13:45:30.123456` (JDBC drops fractional seconds).
+- `INTERVAL`: JDBC `1 day 02:00:00` vs ADBC `P1D PT2H` (`arrow.PeriodDuration`).
+- `UUID`: JDBC `java.util.UUID` vs ADBC `String`.
+- `FLOAT`: JDBC `Double` vs ADBC `Float`.
+- `TINYINT`: JDBC `Short` vs ADBC `Byte`.
+
+On SQLite, integer columns are JDBC `Integer` vs ADBC `Long` (SQLite has no distinct integer widths); values compared equal.
+
+## Known gaps
+
+- No `.ui` connection wizard page; connections are opened with a connection string or driver properties.
+- No `DBSDataContainer`, so some data-editor actions that go through that interface are missing.
+- The table editor column list is empty (navigator tables exist, but the editor does not list columns).
+- A single shared native connection is reused rather than a pool per session.
+
+## Prior art (DBeaver)
+
+- [dbeaver/dbeaver#15535](https://github.com/dbeaver/dbeaver/issues/15535) — Flight SQL request (open)
+- [dbeaver/dbeaver#42645](https://github.com/dbeaver/dbeaver/pull/42645) — Flight SQL JDBC driver (merged)
+- [dbeaver/dbeaver#40508](https://github.com/dbeaver/dbeaver/pull/40508) — GizmoSQL (merged)
+- [dbeaver/dbeaver#13033](https://github.com/dbeaver/dbeaver/issues/13033) — Arrow support discussion
+
+There are no ADBC issues or PRs on dbeaver/dbeaver as of this prototype.
+
+## License
+
+Apache License 2.0. Plugin sources keep the DBeaver CE header (`Copyright (C) 2010-2026 DBeaver Corp and others`). This repository is a personal prototype and is not affiliated with DBeaver Corp.

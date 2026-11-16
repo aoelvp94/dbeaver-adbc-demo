@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?eclipse version="3.2"?>
+<plugin>
+
+    <extension point="org.jkiss.dbeaver.dataSourceProvider">
+        <dataSourceType
+            id="adbc"
+            label="ADBC"
+            description="Arrow Database Connectivity (ADBC) native drivers"
+            dataSourceInformation="Databases accessed through native ADBC drivers with Apache Arrow columnar results"
+            icon="icons/adbc_icon.png"
+            iconBig="icons/adbc_icon_big.png"
+            logoImage="icons/adbc_icon_big.png"/>
+        <datasource
+            class="org.jkiss.dbeaver.ext.adbc.AdbcDataSourceProvider"
+            description="ADBC connector"
+            icon="icons/adbc_icon.png"
+            id="adbc"
+            dataSourceType="adbc"
+            label="ADBC"
+            dialect="adbc">
+            <tree icon="icons/adbc_icon.png" label="ADBC data source" path="adbc">
+                <folder type="org.jkiss.dbeaver.ext.adbc.model.AdbcCatalog" label="Catalogs" icon="#folder_database" description="Catalogs">
+                    <items label="Catalog" path="catalog" property="catalogs" icon="#database">
+                        <items label="Schema" path="schema" property="schemas" icon="#folder_schema">
+                            <items label="Table" path="table" property="tables" icon="#table">
+                                <folder type="org.jkiss.dbeaver.ext.adbc.model.AdbcTableColumn" label="Columns" icon="#columns" description="Table columns" navigable="false">
+                                    <items label="Column" path="attribute" property="attributes" icon="#column"/>
+                                </folder>
+                            </items>
+                        </items>
+                    </items>
+                </folder>
+            </tree>
+            <drivers managable="true">
+                <driver
+                    id="adbc_duckdb"
+                    label="DuckDB (ADBC)"
+                    description="DuckDB through its native ADBC entrypoint"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    customDriverLoader="true"
+                    embedded="true"
+                    anonymous="true"
+                    categories="embedded,analytic">
+                    <parameter name="adbc.driver" value="duckdb"/>
+                    <parameter name="adbc.entrypoint" value="duckdb_adbc_init"/>
+                    <parameter name="adbc.database-option" value="path"/>
+                </driver>
+                <driver
+                    id="adbc_sqlite"
+                    label="SQLite (ADBC)"
+                    description="SQLite through the Apache Arrow ADBC SQLite driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    customDriverLoader="true"
+                    embedded="true"
+                    anonymous="true"
+                    categories="embedded">
+                    <parameter name="adbc.driver" value="sqlite"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
+                    id="adbc_custom"
+                    label="Custom ADBC driver"
+                    description="Any ADBC driver library or driver manifest installed with dbc"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    customDriverLoader="true"
+                    categories="sql">
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+            </drivers>
+        </datasource>
+    </extension>
+
+    <extension point="org.jkiss.dbeaver.dataTypeProvider">
+        <provider class="org.jkiss.dbeaver.ext.adbc.model.AdbcValueHandlerProvider" id="AdbcValueHandlerProvider" label="ADBC data types provider">
+            <datasource id="adbc"/>
+            <type name="*"/>
+        </provider>
+    </extension>
+
+    <extension point="org.jkiss.dbeaver.sqlDialect">
+        <dialect id="adbc" parent="basic" class="org.jkiss.dbeaver.ext.adbc.model.AdbcDialect" label="ADBC" description="ADBC SQL dialect." icon="icons/adbc_icon.png"/>
+    </extension>
+
+</plugin>
