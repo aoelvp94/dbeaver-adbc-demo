@@ -1,0 +1,285 @@
+/*
+ * DBeaver - Universal Database Manager
+ * Copyright (C) 2010-2026 DBeaver Corp and others
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jkiss.dbeaver.ext.adbc.model;
+
+import org.apache.arrow.adbc.core.AdbcConnection;
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.DBException;
+import org.jkiss.dbeaver.Log;
+import org.jkiss.dbeaver.ext.adbc.AdbcConstants;
+import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
+import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
+import org.jkiss.dbeaver.model.DBPDataSourceContainer;
+import org.jkiss.dbeaver.model.DBPDataSourceInfo;
+import org.jkiss.dbeaver.model.DBPExclusiveResource;
+import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
+import org.jkiss.dbeaver.model.connection.DBPDriver;
+import org.jkiss.dbeaver.model.exec.*;
+import org.jkiss.dbeaver.model.impl.AbstractDataSource;
+import org.jkiss.dbeaver.model.impl.AbstractExecutionContext;
+import org.jkiss.dbeaver.model.impl.SimpleExclusiveLock;
+import org.jkiss.dbeaver.model.meta.Association;
+import org.jkiss.dbeaver.model.qm.QMUtils;
+import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.model.sql.SQLDialect;
+import org.jkiss.dbeaver.model.struct.DBSInstance;
+import org.jkiss.dbeaver.model.struct.DBSObject;
+import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
+import org.jkiss.utils.CommonUtils;
+
+import java.util.*;
+
+/**
+ * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
+ * A single ADBC connection serves as the only execution context.
+ */
+public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
+
+    private static final Log log = Log.getLog(AdbcDataSource.class);
+
+    private final SQLDialect dialect = new AdbcDialect();
+    private final long id = AbstractExecutionContext.generateContextId();
+    private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
+    private AdbcNativeConnection connection;
+    private AdbcDataSourceInfo info;
+    private List<AdbcCatalog> catalogs;
+
+    public AdbcDataSource(@NotNull DBPDataSourceContainer container) {
+        super(container);
+        QMUtils.getDefaultHandler().handleContextOpen(this, false);
+    }
+
+    @Nullable
+    public static String resolveParameter(
+        @NotNull DBPDriver driver,
+        @NotNull DBPConnectionConfiguration connectionInfo,
+        @NotNull String name
+    ) {
+        String value = connectionInfo.getProviderProperty(name);
+        if (CommonUtils.isEmpty(value)) {
+            value = connectionInfo.getProperty(name);
+        }
+        if (CommonUtils.isEmpty(value)) {
+            value = CommonUtils.toString(driver.getDriverParameter(name), null);
+        }
+        return value;
+    }
+
+    @Override
+    public void initialize(@NotNull DBRProgressMonitor monitor) throws DBException {
+        DBPConnectionConfiguration connectionInfo = container.getActualConnectionConfiguration();
+        DBPDriver driver = container.getDriver();
+        String driverLib = resolveParameter(driver, connectionInfo, AdbcConstants.PARAM_DRIVER);
+        if (CommonUtils.isEmpty(driverLib)) {
+            throw new DBException("ADBC driver library is not specified (" + AdbcConstants.PARAM_DRIVER + ")");
+        }
+        String entrypoint = resolveParameter(driver, connectionInfo, AdbcConstants.PARAM_ENTRYPOINT);
+        String databaseOption = CommonUtils.notEmpty(
+            resolveParameter(driver, connectionInfo, AdbcConstants.PARAM_DATABASE_OPTION));
+        if (databaseOption.isEmpty()) {
+            databaseOption = AdbcConstants.DEFAULT_DATABASE_OPTION;
+        }
+        Map<String, String> options = new LinkedHashMap<>();
+        connectionInfo.getProperties().forEach((key, value) -> {
+            if (!key.startsWith(AdbcConstants.PARAM_PREFIX)) {
+                options.put(key, value);
+            }
+        });
+        if (!CommonUtils.isEmpty(connectionInfo.getDatabaseName())) {
+            options.put(databaseOption, connectionInfo.getDatabaseName());
+        }
+        if (!CommonUtils.isEmpty(connectionInfo.getUserName())) {
+            options.put("username", connectionInfo.getUserName());
+        }
+        if (!CommonUtils.isEmpty(connectionInfo.getUserPassword())) {
+            options.put("password", connectionInfo.getUserPassword());
+        }
+        try {
+            connection = AdbcNativeConnection.open(driverLib, entrypoint, options);
+        } catch (Throwable e) {
+            throw new DBException("Can't open ADBC driver '" + driverLib + "'", e);
+        }
+        info = new AdbcDataSourceInfo(driverLib);
+    }
+
+    @NotNull
+    public AdbcConnection getAdbcConnection() throws DBCException {
+        if (connection == null) {
+            throw new DBCException("ADBC connection is closed");
+        }
+        return connection.getConnection();
+    }
+
+    @NotNull
+    @Override
+    public DBPDataSourceInfo getInfo() {
+        return info == null ? new AdbcDataSourceInfo("?") : info;
+    }
+
+    @NotNull
+    @Override
+    public SQLDialect getSQLDialect() {
+        return dialect;
+    }
+
+    @NotNull
+    @Override
+    public DBCExecutionContext getDefaultContext(@NotNull DBRProgressMonitor monitor, boolean meta) {
+        return this;
+    }
+
+    @NotNull
+    @Override
+    public DBCExecutionContext[] getAllContexts() {
+        return new DBCExecutionContext[]{this};
+    }
+
+    @Override
+    public long getContextId() {
+        return id;
+    }
+
+    @NotNull
+    @Override
+    public String getContextName() {
+        return "ADBC";
+    }
+
+    @NotNull
+    @Override
+    public DBSInstance getOwnerInstance() {
+        return this;
+    }
+
+    @Override
+    public boolean isConnected() {
+        return connection != null;
+    }
+
+    @NotNull
+    @Override
+    public DBCSession openSession(@NotNull DBRProgressMonitor monitor, @NotNull DBCExecutionPurpose purpose, @NotNull String task) {
+        return new AdbcSession(monitor, purpose, task, this);
+    }
+
+    @Override
+    public void checkContextAlive(DBRProgressMonitor monitor) {
+    }
+
+    @NotNull
+    @Override
+    public DBCExecutionContext openIsolatedContext(
+        @NotNull DBRProgressMonitor monitor,
+        @NotNull String purpose,
+        @Nullable DBCExecutionContext initFrom
+    ) {
+        return this;
+    }
+
+    @Override
+    public void invalidateContext(@NotNull DBRProgressMonitor monitor, @NotNull DBCInvalidatePhase phase) {
+    }
+
+    @Nullable
+    @Override
+    public DBCExecutionContextDefaults getContextDefaults() {
+        return null;
+    }
+
+    @Override
+    public void close() {
+        if (connection != null) {
+            try {
+                connection.close();
+            } catch (Exception e) {
+                log.debug("Error closing ADBC connection", e);
+            }
+            connection = null;
+        }
+        catalogs = null;
+        QMUtils.getDefaultHandler().handleContextClose(this);
+    }
+
+    @NotNull
+    @Override
+    public DBSInstance getDefaultInstance() {
+        return this;
+    }
+
+    @NotNull
+    @Override
+    public Collection<? extends DBSInstance> getAvailableInstances() {
+        return Collections.singletonList(this);
+    }
+
+    @Override
+    public void shutdown(@NotNull DBRProgressMonitor monitor) {
+        close();
+    }
+
+    @NotNull
+    @Override
+    public DBPExclusiveResource getExclusiveLock() {
+        return exclusiveLock;
+    }
+
+    @Association
+    public synchronized List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
+        if (catalogs == null) {
+            try {
+                List<AdbcCatalog> result = new ArrayList<>();
+                for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(getAdbcConnection())) {
+                    result.add(new AdbcCatalog(this, catalogInfo));
+                }
+                catalogs = result;
+            } catch (Exception e) {
+                throw new DBCException("Error reading ADBC objects", e);
+            }
+        }
+        return catalogs;
+    }
+
+    @Override
+    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) throws DBException {
+        return getCatalogs(monitor);
+    }
+
+    @Override
+    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) throws DBException {
+        return AdbcCatalog.findByName(getCatalogs(monitor), childName);
+    }
+
+    @NotNull
+    @Override
+    public Class<? extends DBSObject> getPrimaryChildType(@Nullable DBRProgressMonitor monitor) {
+        return AdbcCatalog.class;
+    }
+
+    @Override
+    public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) throws DBException {
+        getCatalogs(monitor);
+    }
+
+    @Override
+    public <T> T getAdapter(@NotNull Class<T> adapter) {
+        if (adapter == DBSObjectContainer.class) {
+            return adapter.cast(this);
+        }
+        return super.getAdapter(adapter);
+    }
+}

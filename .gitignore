@@ -1,0 +1,27 @@
+# Build output
+**/target/
+**/*.class
+*.iml
+.idea/
+.classpath
+.project
+.settings/
+
+# Fetched jars and native drivers (see scripts/fetch-plugin-libs.sh, bench/fetch-native.sh)
+**/*.jar
+**/*.so
+plugin/org.jkiss.dbeaver.ext.adbc/lib/*.jar
+bench/lib/
+bench/native/
+bench/data/
+bench/plugin-classes/
+bench/out/
+bench/cp.txt
+bench/cp-final.txt
+bench/*.log
+
+# Local DBeaver checkout / product (root only; do not match org/jkiss/dbeaver/)
+/dbeaver/
+/dbeaver-common/
+/datadam-api/
+/dbeaver-ce-local/

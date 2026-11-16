@@ -1,0 +1,2339 @@
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/META-INF/MANIFEST.MF b/plugins/org.jkiss.dbeaver.ext.adbc/META-INF/MANIFEST.MF
+new file mode 100644
+index 0000000..837873c
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/META-INF/MANIFEST.MF
+@@ -0,0 +1,34 @@
++Manifest-Version: 1.0
++Bundle-ManifestVersion: 2
++Bundle-Name: DBeaver ADBC Model
++Bundle-SymbolicName: org.jkiss.dbeaver.ext.adbc;singleton:=true
++Bundle-Version: 1.0.0.qualifier
++Bundle-Release-Date: 20261130
++Require-Bundle: org.jkiss.dbeaver.model
++Import-Package: org.jkiss.code,
++ org.osgi.framework,
++ sun.misc;resolution:=optional
++Bundle-ClassPath: .,
++ lib/adbc-core-0.25.0.jar,
++ lib/adbc-driver-jni-0.25.0.jar,
++ lib/adbc-driver-manager-0.25.0.jar,
++ lib/arrow-c-data-19.0.0.jar,
++ lib/arrow-format-19.0.0.jar,
++ lib/arrow-memory-core-19.0.0.jar,
++ lib/arrow-memory-unsafe-19.0.0.jar,
++ lib/arrow-vector-19.0.0.jar,
++ lib/flatbuffers-java-25.2.10.jar,
++ lib/jackson-annotations-2.21.jar,
++ lib/jackson-core-2.21.0.jar,
++ lib/jackson-databind-2.21.0.jar,
++ lib/jackson-datatype-jsr310-2.21.0.jar,
++ lib/commons-codec-1.21.0.jar,
++ lib/slf4j-api-2.0.17.jar
++Bundle-ActivationPolicy: lazy
++Bundle-RequiredExecutionEnvironment: JavaSE-21
++Bundle-Vendor: DBeaver Corp
++Export-Package: org.jkiss.dbeaver.ext.adbc,
++ org.jkiss.dbeaver.ext.adbc.arrow,
++ org.jkiss.dbeaver.ext.adbc.model
++Bundle-Localization: OSGI-INF/l10n/bundle
++Automatic-Module-Name: org.jkiss.dbeaver.ext.adbc
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/OSGI-INF/l10n/bundle.properties b/plugins/org.jkiss.dbeaver.ext.adbc/OSGI-INF/l10n/bundle.properties
+new file mode 100644
+index 0000000..b58fa81
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/OSGI-INF/l10n/bundle.properties
+@@ -0,0 +1,8 @@
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcCatalog.name.name=Name
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcSchema.name.name=Name
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcTable.name.name=Name
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcTable.tableType.name=Table Type
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcTableColumn.name.name=Name
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcTableColumn.typeName.name=Data Type
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcTableColumn.ordinalPosition.name=Position
++meta.org.jkiss.dbeaver.ext.adbc.model.AdbcTableColumn.required.name=Not Null
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/build.properties b/plugins/org.jkiss.dbeaver.ext.adbc/build.properties
+new file mode 100644
+index 0000000..28ecac3
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/build.properties
+@@ -0,0 +1,8 @@
++source.. = src/
++output.. = target/classes/
++bin.includes = .,\
++  META-INF/,\
++  OSGI-INF/,\
++  icons/,\
++  lib/,\
++  plugin.xml
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
+new file mode 100644
+index 0000000..dc65816
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
+@@ -0,0 +1,85 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<?eclipse version="3.2"?>
++<plugin>
++
++    <extension point="org.jkiss.dbeaver.dataSourceProvider">
++        <dataSourceType
++            id="adbc"
++            label="ADBC"
++            description="Arrow Database Connectivity (ADBC) native drivers"
++            dataSourceInformation="Databases accessed through native ADBC drivers with Apache Arrow columnar results"
++            icon="icons/adbc_icon.png"
++            iconBig="icons/adbc_icon_big.png"
++            logoImage="icons/adbc_icon_big.png"/>
++        <datasource
++            class="org.jkiss.dbeaver.ext.adbc.AdbcDataSourceProvider"
++            description="ADBC connector"
++            icon="icons/adbc_icon.png"
++            id="adbc"
++            dataSourceType="adbc"
++            label="ADBC"
++            dialect="adbc">
++            <tree icon="icons/adbc_icon.png" label="ADBC data source" path="adbc">
++                <folder type="org.jkiss.dbeaver.ext.adbc.model.AdbcCatalog" label="Catalogs" icon="#folder_database" description="Catalogs">
++                    <items label="Catalog" path="catalog" property="catalogs" icon="#database">
++                        <items label="Schema" path="schema" property="schemas" icon="#folder_schema">
++                            <items label="Table" path="table" property="tables" icon="#table">
++                                <folder type="org.jkiss.dbeaver.ext.adbc.model.AdbcTableColumn" label="Columns" icon="#columns" description="Table columns" navigable="false">
++                                    <items label="Column" path="attribute" property="attributes" icon="#column"/>
++                                </folder>
++                            </items>
++                        </items>
++                    </items>
++                </folder>
++            </tree>
++            <drivers managable="true">
++                <driver
++                    id="adbc_duckdb"
++                    label="DuckDB (ADBC)"
++                    description="DuckDB through its native ADBC entrypoint"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    customDriverLoader="true"
++                    embedded="true"
++                    anonymous="true"
++                    categories="embedded,analytic">
++                    <parameter name="adbc.driver" value="duckdb"/>
++                    <parameter name="adbc.entrypoint" value="duckdb_adbc_init"/>
++                    <parameter name="adbc.database-option" value="path"/>
++                </driver>
++                <driver
++                    id="adbc_sqlite"
++                    label="SQLite (ADBC)"
++                    description="SQLite through the Apache Arrow ADBC SQLite driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    customDriverLoader="true"
++                    embedded="true"
++                    anonymous="true"
++                    categories="embedded">
++                    <parameter name="adbc.driver" value="sqlite"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_custom"
++                    label="Custom ADBC driver"
++                    description="Any ADBC driver library or driver manifest installed with dbc"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    customDriverLoader="true"
++                    categories="sql">
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++            </drivers>
++        </datasource>
++    </extension>
++
++    <extension point="org.jkiss.dbeaver.dataTypeProvider">
++        <provider class="org.jkiss.dbeaver.ext.adbc.model.AdbcValueHandlerProvider" id="AdbcValueHandlerProvider" label="ADBC data types provider">
++            <datasource id="adbc"/>
++            <type name="*"/>
++        </provider>
++    </extension>
++
++    <extension point="org.jkiss.dbeaver.sqlDialect">
++        <dialect id="adbc" parent="basic" class="org.jkiss.dbeaver.ext.adbc.model.AdbcDialect" label="ADBC" description="ADBC SQL dialect." icon="icons/adbc_icon.png"/>
++    </extension>
++
++</plugin>
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/pom.xml b/plugins/org.jkiss.dbeaver.ext.adbc/pom.xml
+new file mode 100644
+index 0000000..e708a86
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/pom.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0"
++    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
++  <modelVersion>4.0.0</modelVersion>
++  <parent>
++    <groupId>org.jkiss.dbeaver</groupId>
++    <artifactId>plugins</artifactId>
++    <version>1.0.0-SNAPSHOT</version>
++    <relativePath>../</relativePath>
++  </parent>
++  <artifactId>org.jkiss.dbeaver.ext.adbc</artifactId>
++  <version>1.0.0-SNAPSHOT</version>
++  <packaging>eclipse-plugin</packaging>
++</project>
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java
+new file mode 100644
+index 0000000..24935b1
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java
+@@ -0,0 +1,30 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc;
++
++public final class AdbcConstants {
++
++    public static final String PARAM_PREFIX = "adbc.";
++    public static final String PARAM_DRIVER = "adbc.driver";
++    public static final String PARAM_ENTRYPOINT = "adbc.entrypoint";
++    public static final String PARAM_DATABASE_OPTION = "adbc.database-option";
++
++    public static final String DEFAULT_DATABASE_OPTION = "uri";
++
++    private AdbcConstants() {
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java
+new file mode 100644
+index 0000000..6d3399d
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java
+@@ -0,0 +1,55 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.dbeaver.DBException;
++import org.jkiss.dbeaver.ext.adbc.model.AdbcDataSource;
++import org.jkiss.dbeaver.model.DBPDataSourceContainer;
++import org.jkiss.dbeaver.model.DBPDataSourceURLProvider;
++import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
++import org.jkiss.dbeaver.model.connection.DBPDriver;
++import org.jkiss.dbeaver.model.impl.AbstractDataSourceProvider;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++
++public class AdbcDataSourceProvider extends AbstractDataSourceProvider<AdbcDataSource> implements DBPDataSourceURLProvider {
++
++    public AdbcDataSourceProvider() {
++        super(AdbcDataSource.class);
++    }
++
++    @Override
++    public long getFeatures() {
++        return FEATURE_CATALOGS | FEATURE_SCHEMAS;
++    }
++
++    @NotNull
++    @Override
++    public String getConnectionURL(@NotNull DBPDriver driver, @NotNull DBPConnectionConfiguration connectionInfo) {
++        return "adbc:" + AdbcDataSource.resolveParameter(driver, connectionInfo, AdbcConstants.PARAM_DRIVER) +
++            ":" + connectionInfo.getDatabaseName();
++    }
++
++    @NotNull
++    @Override
++    public AdbcDataSource openDataSource(
++        @NotNull DBRProgressMonitor monitor,
++        @NotNull DBPDataSourceContainer container
++    ) throws DBException {
++        return new AdbcDataSource(container);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
+new file mode 100644
+index 0000000..d162076
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
+@@ -0,0 +1,99 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.adbc.core.AdbcConnection;
++import org.apache.arrow.adbc.core.AdbcDatabase;
++import org.apache.arrow.adbc.core.AdbcException;
++import org.apache.arrow.adbc.driver.jni.JniDriver;
++import org.apache.arrow.memory.BufferAllocator;
++import org.apache.arrow.memory.RootAllocator;
++
++import java.util.HashMap;
++import java.util.Map;
++
++/**
++ * Owns the allocator, database and connection handles of one native ADBC driver instance.
++ */
++public final class AdbcNativeConnection implements AutoCloseable {
++
++    public static final String OPTION_DRIVER = "jni.driver";
++    public static final String OPTION_ENTRYPOINT = "entrypoint";
++
++    private final BufferAllocator allocator;
++    private final AdbcDatabase database;
++    private final AdbcConnection connection;
++
++    private AdbcNativeConnection(BufferAllocator allocator, AdbcDatabase database, AdbcConnection connection) {
++        this.allocator = allocator;
++        this.database = database;
++        this.connection = connection;
++    }
++
++    /**
++     * @param driver path to a native driver library, or a driver manifest name resolvable by the ADBC driver manager
++     * @param entrypoint driver init symbol, or null for the default {@code AdbcDriverInit}
++     * @param options database options passed to {@code AdbcDatabaseSetOption}
++     */
++    public static AdbcNativeConnection open(String driver, String entrypoint, Map<String, String> options) throws AdbcException {
++        BufferAllocator allocator = new RootAllocator();
++        AdbcDatabase database = null;
++        try {
++            Map<String, Object> params = new HashMap<>(options);
++            params.put(OPTION_DRIVER, driver);
++            if (entrypoint != null && !entrypoint.isEmpty()) {
++                params.put(OPTION_ENTRYPOINT, entrypoint);
++            }
++            database = new JniDriver(allocator).open(params);
++            return new AdbcNativeConnection(allocator, database, database.connect());
++        } catch (AdbcException | RuntimeException e) {
++            closeQuietly(database);
++            allocator.close();
++            throw e;
++        }
++    }
++
++    public BufferAllocator getAllocator() {
++        return allocator;
++    }
++
++    public AdbcConnection getConnection() {
++        return connection;
++    }
++
++    @Override
++    public void close() throws Exception {
++        try {
++            connection.close();
++        } finally {
++            try {
++                database.close();
++            } finally {
++                allocator.close();
++            }
++        }
++    }
++
++    private static void closeQuietly(AutoCloseable closeable) {
++        if (closeable != null) {
++            try {
++                closeable.close();
++            } catch (Exception ignored) {
++            }
++        }
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcObjects.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcObjects.java
+new file mode 100644
+index 0000000..6597afe
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcObjects.java
+@@ -0,0 +1,79 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.adbc.core.AdbcConnection;
++import org.apache.arrow.adbc.core.AdbcException;
++import org.apache.arrow.vector.VectorSchemaRoot;
++import org.apache.arrow.vector.complex.ListVector;
++import org.apache.arrow.vector.ipc.ArrowReader;
++
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Reads the nested result of {@code AdbcConnectionGetObjects} down to table level.
++ */
++public final class AdbcObjects {
++
++    public record TableInfo(String name, String type) {
++    }
++
++    public record SchemaInfo(String name, List<TableInfo> tables) {
++    }
++
++    public record CatalogInfo(String name, List<SchemaInfo> schemas) {
++    }
++
++    private AdbcObjects() {
++    }
++
++    public static List<CatalogInfo> readTables(AdbcConnection connection) throws AdbcException, IOException {
++        List<CatalogInfo> result = new ArrayList<>();
++        try (ArrowReader reader = connection.getObjects(AdbcConnection.GetObjectsDepth.TABLES, null, null, null, null, null)) {
++            while (reader.loadNextBatch()) {
++                VectorSchemaRoot root = reader.getVectorSchemaRoot();
++                ArrowColumnReader catalogName = ArrowValues.reader(root.getVector("catalog_name"));
++                ListVector schemas = (ListVector) root.getVector("catalog_db_schemas");
++                for (int row = 0; row < root.getRowCount(); row++) {
++                    List<SchemaInfo> schemaInfos = new ArrayList<>();
++                    List<?> schemaList = schemas.isNull(row) ? List.of() : schemas.getObject(row);
++                    for (Object schemaObj : schemaList) {
++                        Map<?, ?> schema = (Map<?, ?>) schemaObj;
++                        List<TableInfo> tables = new ArrayList<>();
++                        Object tableList = schema.get("db_schema_tables");
++                        if (tableList instanceof List<?> list) {
++                            for (Object tableObj : list) {
++                                Map<?, ?> table = (Map<?, ?>) tableObj;
++                                tables.add(new TableInfo(str(table.get("table_name")), str(table.get("table_type"))));
++                            }
++                        }
++                        schemaInfos.add(new SchemaInfo(str(schema.get("db_schema_name")), tables));
++                    }
++                    result.add(new CatalogInfo((String) catalogName.read(row), schemaInfos));
++                }
++            }
++        }
++        return result;
++    }
++
++    private static String str(Object value) {
++        return value == null ? null : value.toString();
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowColumnReader.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowColumnReader.java
+new file mode 100644
+index 0000000..af8001d
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowColumnReader.java
+@@ -0,0 +1,22 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++@FunctionalInterface
++public interface ArrowColumnReader {
++    Object read(int row);
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowColumnType.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowColumnType.java
+new file mode 100644
+index 0000000..c1f3014
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowColumnType.java
+@@ -0,0 +1,30 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++/**
++ * Arrow field mapped to the closest SQL type. {@code dataKind} is a {@code DBPDataKind} constant name.
++ */
++public record ArrowColumnType(
++    String typeName,
++    int sqlType,
++    String dataKind,
++    Integer precision,
++    Integer scale,
++    long maxLength
++) {
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
+new file mode 100644
+index 0000000..0b91faf
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
+@@ -0,0 +1,215 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.vector.*;
++import org.apache.arrow.vector.complex.FixedSizeListVector;
++import org.apache.arrow.vector.complex.LargeListVector;
++import org.apache.arrow.vector.complex.ListVector;
++import org.apache.arrow.vector.complex.MapVector;
++import org.apache.arrow.vector.complex.StructVector;
++import org.apache.arrow.vector.types.FloatingPointPrecision;
++import org.apache.arrow.vector.types.TimeUnit;
++import org.apache.arrow.vector.types.pojo.ArrowType;
++import org.apache.arrow.vector.types.pojo.Field;
++import org.apache.arrow.vector.util.Text;
++
++import java.nio.charset.StandardCharsets;
++import java.sql.Types;
++import java.time.Instant;
++import java.time.LocalDate;
++import java.time.LocalDateTime;
++import java.time.LocalTime;
++import java.time.OffsetDateTime;
++import java.time.ZoneId;
++import java.time.ZoneOffset;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Converts Arrow vectors into the Java objects DBeaver value handlers expect.
++ */
++public final class ArrowValues {
++
++    private ArrowValues() {
++    }
++
++    public static ArrowColumnReader reader(FieldVector vector) {
++        ArrowColumnReader raw = rawReader(vector);
++        return row -> vector.isNull(row) ? null : raw.read(row);
++    }
++
++    private static ArrowColumnReader rawReader(FieldVector vector) {
++        if (vector instanceof BitVector v) {
++            return row -> v.get(row) != 0;
++        } else if (vector instanceof TinyIntVector v) {
++            return v::get;
++        } else if (vector instanceof SmallIntVector v) {
++            return v::get;
++        } else if (vector instanceof IntVector v) {
++            return v::get;
++        } else if (vector instanceof BigIntVector v) {
++            return v::get;
++        } else if (vector instanceof UInt1Vector v) {
++            return row -> (short) (v.get(row) & 0xFF);
++        } else if (vector instanceof UInt2Vector v) {
++            return row -> (int) v.get(row);
++        } else if (vector instanceof UInt4Vector v) {
++            return row -> v.get(row) & 0xFFFFFFFFL;
++        } else if (vector instanceof UInt8Vector v) {
++            return v::getObjectNoOverflow;
++        } else if (vector instanceof Float4Vector v) {
++            return v::get;
++        } else if (vector instanceof Float8Vector v) {
++            return v::get;
++        } else if (vector instanceof DecimalVector v) {
++            return v::getObject;
++        } else if (vector instanceof Decimal256Vector v) {
++            return v::getObject;
++        } else if (vector instanceof VarCharVector v) {
++            return row -> new String(v.get(row), StandardCharsets.UTF_8);
++        } else if (vector instanceof LargeVarCharVector v) {
++            return row -> new String(v.get(row), StandardCharsets.UTF_8);
++        } else if (vector instanceof ViewVarCharVector v) {
++            return row -> new String(v.get(row), StandardCharsets.UTF_8);
++        } else if (vector instanceof VarBinaryVector v) {
++            return v::get;
++        } else if (vector instanceof LargeVarBinaryVector v) {
++            return v::get;
++        } else if (vector instanceof FixedSizeBinaryVector v) {
++            return v::get;
++        } else if (vector instanceof DateDayVector v) {
++            return row -> LocalDate.ofEpochDay(v.get(row));
++        } else if (vector instanceof DateMilliVector v) {
++            return row -> LocalDate.ofEpochDay(Math.floorDiv(v.get(row), 86_400_000L));
++        } else if (vector instanceof TimeSecVector v) {
++            return row -> LocalTime.ofSecondOfDay(v.get(row));
++        } else if (vector instanceof TimeMilliVector v) {
++            return row -> LocalTime.ofNanoOfDay(v.get(row) * 1_000_000L);
++        } else if (vector instanceof TimeMicroVector v) {
++            return row -> LocalTime.ofNanoOfDay(v.get(row) * 1_000L);
++        } else if (vector instanceof TimeNanoVector v) {
++            return row -> LocalTime.ofNanoOfDay(v.get(row));
++        } else if (vector instanceof TimeStampVector v) {
++            return timestampReader(v);
++        } else if (vector instanceof MapVector v) {
++            return row -> mapValue(v.getObject(row));
++        } else if (vector instanceof ListVector
++            || vector instanceof LargeListVector
++            || vector instanceof FixedSizeListVector
++            || vector instanceof StructVector) {
++            return row -> plain(vector.getObject(row));
++        } else if (vector instanceof NullVector) {
++            return row -> null;
++        }
++        return row -> plain(vector.getObject(row));
++    }
++
++    private static ArrowColumnReader timestampReader(TimeStampVector v) {
++        ArrowType.Timestamp type = (ArrowType.Timestamp) v.getField().getType();
++        TimeUnit unit = type.getUnit();
++        if (type.getTimezone() == null) {
++            return row -> LocalDateTime.ofInstant(toInstant(v.get(row), unit), ZoneOffset.UTC);
++        }
++        ZoneId zone = ZoneId.of(type.getTimezone());
++        return row -> OffsetDateTime.ofInstant(toInstant(v.get(row), unit), zone);
++    }
++
++    // Arrow maps are lists of key/value structs
++    private static Object mapValue(Object entries) {
++        Map<Object, Object> result = new LinkedHashMap<>();
++        if (entries instanceof List<?> list) {
++            for (Object entry : list) {
++                Map<?, ?> kv = (Map<?, ?>) entry;
++                result.put(plain(kv.get(MapVector.KEY_NAME)), plain(kv.get(MapVector.VALUE_NAME)));
++            }
++        }
++        return result;
++    }
++
++    private static Instant toInstant(long value, TimeUnit unit) {
++        return switch (unit) {
++            case SECOND -> Instant.ofEpochSecond(value);
++            case MILLISECOND -> Instant.ofEpochMilli(value);
++            case MICROSECOND -> Instant.ofEpochSecond(Math.floorDiv(value, 1_000_000L), Math.floorMod(value, 1_000_000L) * 1_000L);
++            case NANOSECOND -> Instant.ofEpochSecond(Math.floorDiv(value, 1_000_000_000L), Math.floorMod(value, 1_000_000_000L));
++        };
++    }
++
++    // Nested getObject() results use Arrow Text and Json* collections; normalize them to plain Java types.
++    private static Object plain(Object value) {
++        if (value instanceof Text text) {
++            return text.toString();
++        } else if (value instanceof Map<?, ?> map) {
++            Map<String, Object> result = new LinkedHashMap<>();
++            map.forEach((k, v) -> result.put(String.valueOf(plain(k)), plain(v)));
++            return result;
++        } else if (value instanceof List<?> list) {
++            List<Object> result = new ArrayList<>(list.size());
++            for (Object item : list) {
++                result.add(plain(item));
++            }
++            return result;
++        }
++        return value;
++    }
++
++    public static ArrowColumnType columnType(Field field) {
++        ArrowType type = field.getType();
++        return switch (type.getTypeID()) {
++            case Bool -> simple("BOOLEAN", Types.BOOLEAN, "BOOLEAN");
++            case Int -> {
++                ArrowType.Int t = (ArrowType.Int) type;
++                String prefix = t.getIsSigned() ? "" : "U";
++                yield switch (t.getBitWidth()) {
++                    case 8 -> simple(prefix + "TINYINT", Types.TINYINT, "NUMERIC");
++                    case 16 -> simple(prefix + "SMALLINT", Types.SMALLINT, "NUMERIC");
++                    case 32 -> simple(prefix + "INTEGER", Types.INTEGER, "NUMERIC");
++                    default -> simple(prefix + "BIGINT", Types.BIGINT, "NUMERIC");
++                };
++            }
++            case FloatingPoint -> ((ArrowType.FloatingPoint) type).getPrecision() == FloatingPointPrecision.DOUBLE
++                ? simple("DOUBLE", Types.DOUBLE, "NUMERIC")
++                : simple("FLOAT", Types.FLOAT, "NUMERIC");
++            case Decimal -> {
++                ArrowType.Decimal t = (ArrowType.Decimal) type;
++                yield new ArrowColumnType(
++                    "DECIMAL(" + t.getPrecision() + "," + t.getScale() + ")",
++                    Types.DECIMAL, "NUMERIC", t.getPrecision(), t.getScale(), 0);
++            }
++            case Utf8, LargeUtf8, Utf8View -> simple("VARCHAR", Types.VARCHAR, "STRING");
++            case Binary, LargeBinary, BinaryView, FixedSizeBinary -> simple("BLOB", Types.VARBINARY, "BINARY");
++            case Date -> simple("DATE", Types.DATE, "DATETIME");
++            case Time -> simple("TIME", Types.TIME, "DATETIME");
++            case Timestamp -> ((ArrowType.Timestamp) type).getTimezone() == null
++                ? simple("TIMESTAMP", Types.TIMESTAMP, "DATETIME")
++                : simple("TIMESTAMP WITH TIME ZONE", Types.TIMESTAMP_WITH_TIMEZONE, "DATETIME");
++            case Interval, Duration -> simple("INTERVAL", Types.OTHER, "STRING");
++            case List, LargeList, FixedSizeList, ListView, LargeListView -> simple("LIST", Types.ARRAY, "ARRAY");
++            case Struct -> simple("STRUCT", Types.STRUCT, "STRUCT");
++            case Map -> simple("MAP", Types.OTHER, "OBJECT");
++            case Null -> simple("NULL", Types.NULL, "UNKNOWN");
++            default -> simple(type.toString(), Types.OTHER, "OBJECT");
++        };
++    }
++
++    private static ArrowColumnType simple(String name, int sqlType, String kind) {
++        return new ArrowColumnType(name, sqlType, kind, null, null, 0);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java
+new file mode 100644
+index 0000000..752ba35
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java
+@@ -0,0 +1,139 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.apache.arrow.vector.types.pojo.Field;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.ext.adbc.arrow.ArrowColumnType;
++import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
++import org.jkiss.dbeaver.model.DBPDataKind;
++import org.jkiss.dbeaver.model.exec.DBCAttributeMetaData;
++import org.jkiss.dbeaver.model.exec.DBCEntityMetaData;
++
++public class AdbcAttributeMeta implements DBCAttributeMetaData {
++
++    private final Field field;
++    private final int index;
++    private final ArrowColumnType type;
++
++    AdbcAttributeMeta(@NotNull Field field, int index) {
++        this.field = field;
++        this.index = index;
++        this.type = ArrowValues.columnType(field);
++    }
++
++    @NotNull
++    public Field getArrowField() {
++        return field;
++    }
++
++    @NotNull
++    @Override
++    public String getName() {
++        return field.getName();
++    }
++
++    @NotNull
++    @Override
++    public String getLabel() {
++        return field.getName();
++    }
++
++    @NotNull
++    @Override
++    public String getTypeName() {
++        return type.typeName();
++    }
++
++    @NotNull
++    @Override
++    public String getFullTypeName() {
++        return type.typeName();
++    }
++
++    @Override
++    public int getTypeID() {
++        return type.sqlType();
++    }
++
++    @NotNull
++    @Override
++    public DBPDataKind getDataKind() {
++        return DBPDataKind.valueOf(type.dataKind());
++    }
++
++    @Nullable
++    @Override
++    public Integer getScale() {
++        return type.scale();
++    }
++
++    @Nullable
++    @Override
++    public Integer getPrecision() {
++        return type.precision();
++    }
++
++    @Override
++    public long getMaxLength() {
++        return type.maxLength();
++    }
++
++    @Override
++    public long getTypeModifiers() {
++        return 0;
++    }
++
++    @Override
++    public int getOrdinalPosition() {
++        return index;
++    }
++
++    @Override
++    public boolean isRequired() {
++        return !field.isNullable();
++    }
++
++    @Override
++    public boolean isAutoGenerated() {
++        return false;
++    }
++
++    @Nullable
++    @Override
++    public Object getSource() {
++        return null;
++    }
++
++    @Nullable
++    @Override
++    public String getEntityName() {
++        return null;
++    }
++
++    @Override
++    public boolean isReadOnly() {
++        return true;
++    }
++
++    @Nullable
++    @Override
++    public DBCEntityMetaData getEntityMetaData() {
++        return null;
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcCatalog.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcCatalog.java
+new file mode 100644
+index 0000000..3f44404
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcCatalog.java
+@@ -0,0 +1,112 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
++import org.jkiss.dbeaver.model.DBPNamedObject;
++import org.jkiss.dbeaver.model.meta.Association;
++import org.jkiss.dbeaver.model.meta.Property;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.model.struct.DBSObject;
++import org.jkiss.dbeaver.model.struct.rdb.DBSCatalog;
++import org.jkiss.utils.CommonUtils;
++
++import java.util.ArrayList;
++import java.util.Collection;
++import java.util.List;
++
++public class AdbcCatalog implements DBSCatalog {
++
++    private final AdbcDataSource dataSource;
++    private final String name;
++    private final List<AdbcSchema> schemas = new ArrayList<>();
++
++    AdbcCatalog(@NotNull AdbcDataSource dataSource, @NotNull AdbcObjects.CatalogInfo info) {
++        this.dataSource = dataSource;
++        this.name = CommonUtils.notEmpty(info.name());
++        for (AdbcObjects.SchemaInfo schemaInfo : info.schemas()) {
++            schemas.add(new AdbcSchema(this, schemaInfo));
++        }
++    }
++
++    @Nullable
++    static <T extends DBPNamedObject> T findByName(@NotNull Collection<T> objects, @NotNull String name) {
++        for (T object : objects) {
++            if (object.getName().equals(name)) {
++                return object;
++            }
++        }
++        return null;
++    }
++
++    @NotNull
++    @Override
++    @Property(viewable = true, order = 1)
++    public String getName() {
++        return name;
++    }
++
++    @Nullable
++    @Override
++    public String getDescription() {
++        return null;
++    }
++
++    @Override
++    public boolean isPersisted() {
++        return true;
++    }
++
++    @NotNull
++    @Override
++    public AdbcDataSource getParentObject() {
++        return dataSource;
++    }
++
++    @NotNull
++    @Override
++    public AdbcDataSource getDataSource() {
++        return dataSource;
++    }
++
++    @Association
++    public List<AdbcSchema> getSchemas(@NotNull DBRProgressMonitor monitor) {
++        return schemas;
++    }
++
++    @Override
++    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) {
++        return schemas;
++    }
++
++    @Override
++    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) {
++        return findByName(schemas, childName);
++    }
++
++    @NotNull
++    @Override
++    public Class<? extends DBSObject> getPrimaryChildType(@Nullable DBRProgressMonitor monitor) {
++        return AdbcSchema.class;
++    }
++
++    @Override
++    public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) {
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
+new file mode 100644
+index 0000000..e42494e
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
+@@ -0,0 +1,285 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.apache.arrow.adbc.core.AdbcConnection;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.DBException;
++import org.jkiss.dbeaver.Log;
++import org.jkiss.dbeaver.ext.adbc.AdbcConstants;
++import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
++import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
++import org.jkiss.dbeaver.model.DBPDataSourceContainer;
++import org.jkiss.dbeaver.model.DBPDataSourceInfo;
++import org.jkiss.dbeaver.model.DBPExclusiveResource;
++import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
++import org.jkiss.dbeaver.model.connection.DBPDriver;
++import org.jkiss.dbeaver.model.exec.*;
++import org.jkiss.dbeaver.model.impl.AbstractDataSource;
++import org.jkiss.dbeaver.model.impl.AbstractExecutionContext;
++import org.jkiss.dbeaver.model.impl.SimpleExclusiveLock;
++import org.jkiss.dbeaver.model.meta.Association;
++import org.jkiss.dbeaver.model.qm.QMUtils;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.model.sql.SQLDialect;
++import org.jkiss.dbeaver.model.struct.DBSInstance;
++import org.jkiss.dbeaver.model.struct.DBSObject;
++import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
++import org.jkiss.utils.CommonUtils;
++
++import java.util.*;
++
++/**
++ * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
++ * A single ADBC connection serves as the only execution context.
++ */
++public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
++
++    private static final Log log = Log.getLog(AdbcDataSource.class);
++
++    private final SQLDialect dialect = new AdbcDialect();
++    private final long id = AbstractExecutionContext.generateContextId();
++    private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
++    private AdbcNativeConnection connection;
++    private AdbcDataSourceInfo info;
++    private List<AdbcCatalog> catalogs;
++
++    public AdbcDataSource(@NotNull DBPDataSourceContainer container) {
++        super(container);
++        QMUtils.getDefaultHandler().handleContextOpen(this, false);
++    }
++
++    @Nullable
++    public static String resolveParameter(
++        @NotNull DBPDriver driver,
++        @NotNull DBPConnectionConfiguration connectionInfo,
++        @NotNull String name
++    ) {
++        String value = connectionInfo.getProviderProperty(name);
++        if (CommonUtils.isEmpty(value)) {
++            value = connectionInfo.getProperty(name);
++        }
++        if (CommonUtils.isEmpty(value)) {
++            value = CommonUtils.toString(driver.getDriverParameter(name), null);
++        }
++        return value;
++    }
++
++    @Override
++    public void initialize(@NotNull DBRProgressMonitor monitor) throws DBException {
++        DBPConnectionConfiguration connectionInfo = container.getActualConnectionConfiguration();
++        DBPDriver driver = container.getDriver();
++        String driverLib = resolveParameter(driver, connectionInfo, AdbcConstants.PARAM_DRIVER);
++        if (CommonUtils.isEmpty(driverLib)) {
++            throw new DBException("ADBC driver library is not specified (" + AdbcConstants.PARAM_DRIVER + ")");
++        }
++        String entrypoint = resolveParameter(driver, connectionInfo, AdbcConstants.PARAM_ENTRYPOINT);
++        String databaseOption = CommonUtils.notEmpty(
++            resolveParameter(driver, connectionInfo, AdbcConstants.PARAM_DATABASE_OPTION));
++        if (databaseOption.isEmpty()) {
++            databaseOption = AdbcConstants.DEFAULT_DATABASE_OPTION;
++        }
++        Map<String, String> options = new LinkedHashMap<>();
++        connectionInfo.getProperties().forEach((key, value) -> {
++            if (!key.startsWith(AdbcConstants.PARAM_PREFIX)) {
++                options.put(key, value);
++            }
++        });
++        if (!CommonUtils.isEmpty(connectionInfo.getDatabaseName())) {
++            options.put(databaseOption, connectionInfo.getDatabaseName());
++        }
++        if (!CommonUtils.isEmpty(connectionInfo.getUserName())) {
++            options.put("username", connectionInfo.getUserName());
++        }
++        if (!CommonUtils.isEmpty(connectionInfo.getUserPassword())) {
++            options.put("password", connectionInfo.getUserPassword());
++        }
++        try {
++            connection = AdbcNativeConnection.open(driverLib, entrypoint, options);
++        } catch (Throwable e) {
++            throw new DBException("Can't open ADBC driver '" + driverLib + "'", e);
++        }
++        info = new AdbcDataSourceInfo(driverLib);
++    }
++
++    @NotNull
++    public AdbcConnection getAdbcConnection() throws DBCException {
++        if (connection == null) {
++            throw new DBCException("ADBC connection is closed");
++        }
++        return connection.getConnection();
++    }
++
++    @NotNull
++    @Override
++    public DBPDataSourceInfo getInfo() {
++        return info == null ? new AdbcDataSourceInfo("?") : info;
++    }
++
++    @NotNull
++    @Override
++    public SQLDialect getSQLDialect() {
++        return dialect;
++    }
++
++    @NotNull
++    @Override
++    public DBCExecutionContext getDefaultContext(@NotNull DBRProgressMonitor monitor, boolean meta) {
++        return this;
++    }
++
++    @NotNull
++    @Override
++    public DBCExecutionContext[] getAllContexts() {
++        return new DBCExecutionContext[]{this};
++    }
++
++    @Override
++    public long getContextId() {
++        return id;
++    }
++
++    @NotNull
++    @Override
++    public String getContextName() {
++        return "ADBC";
++    }
++
++    @NotNull
++    @Override
++    public DBSInstance getOwnerInstance() {
++        return this;
++    }
++
++    @Override
++    public boolean isConnected() {
++        return connection != null;
++    }
++
++    @NotNull
++    @Override
++    public DBCSession openSession(@NotNull DBRProgressMonitor monitor, @NotNull DBCExecutionPurpose purpose, @NotNull String task) {
++        return new AdbcSession(monitor, purpose, task, this);
++    }
++
++    @Override
++    public void checkContextAlive(DBRProgressMonitor monitor) {
++    }
++
++    @NotNull
++    @Override
++    public DBCExecutionContext openIsolatedContext(
++        @NotNull DBRProgressMonitor monitor,
++        @NotNull String purpose,
++        @Nullable DBCExecutionContext initFrom
++    ) {
++        return this;
++    }
++
++    @Override
++    public void invalidateContext(@NotNull DBRProgressMonitor monitor, @NotNull DBCInvalidatePhase phase) {
++    }
++
++    @Nullable
++    @Override
++    public DBCExecutionContextDefaults getContextDefaults() {
++        return null;
++    }
++
++    @Override
++    public void close() {
++        if (connection != null) {
++            try {
++                connection.close();
++            } catch (Exception e) {
++                log.debug("Error closing ADBC connection", e);
++            }
++            connection = null;
++        }
++        catalogs = null;
++        QMUtils.getDefaultHandler().handleContextClose(this);
++    }
++
++    @NotNull
++    @Override
++    public DBSInstance getDefaultInstance() {
++        return this;
++    }
++
++    @NotNull
++    @Override
++    public Collection<? extends DBSInstance> getAvailableInstances() {
++        return Collections.singletonList(this);
++    }
++
++    @Override
++    public void shutdown(@NotNull DBRProgressMonitor monitor) {
++        close();
++    }
++
++    @NotNull
++    @Override
++    public DBPExclusiveResource getExclusiveLock() {
++        return exclusiveLock;
++    }
++
++    @Association
++    public synchronized List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
++        if (catalogs == null) {
++            try {
++                List<AdbcCatalog> result = new ArrayList<>();
++                for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(getAdbcConnection())) {
++                    result.add(new AdbcCatalog(this, catalogInfo));
++                }
++                catalogs = result;
++            } catch (Exception e) {
++                throw new DBCException("Error reading ADBC objects", e);
++            }
++        }
++        return catalogs;
++    }
++
++    @Override
++    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) throws DBException {
++        return getCatalogs(monitor);
++    }
++
++    @Override
++    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) throws DBException {
++        return AdbcCatalog.findByName(getCatalogs(monitor), childName);
++    }
++
++    @NotNull
++    @Override
++    public Class<? extends DBSObject> getPrimaryChildType(@Nullable DBRProgressMonitor monitor) {
++        return AdbcCatalog.class;
++    }
++
++    @Override
++    public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) throws DBException {
++        getCatalogs(monitor);
++    }
++
++    @Override
++    public <T> T getAdapter(@NotNull Class<T> adapter) {
++        if (adapter == DBSObjectContainer.class) {
++            return adapter.cast(this);
++        }
++        return super.getAdapter(adapter);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java
+new file mode 100644
+index 0000000..405b92f
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java
+@@ -0,0 +1,123 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.dbeaver.model.DBPTransactionIsolation;
++import org.jkiss.dbeaver.model.impl.AbstractDataSourceInfo;
++import org.osgi.framework.Version;
++
++import java.util.Collection;
++
++public class AdbcDataSourceInfo extends AbstractDataSourceInfo {
++
++    private final String driverName;
++
++    public AdbcDataSourceInfo(String driverName) {
++        this.driverName = driverName;
++    }
++
++    @Override
++    public boolean isReadOnlyData() {
++        return false;
++    }
++
++    @Override
++    public boolean isReadOnlyMetaData() {
++        return true;
++    }
++
++    @Override
++    public String getDatabaseProductName() {
++        return "ADBC";
++    }
++
++    @Override
++    public String getDatabaseProductVersion() {
++        return "?";
++    }
++
++    @Override
++    public Version getDatabaseVersion() {
++        return new Version(1, 0, 0);
++    }
++
++    @Override
++    public String getDriverName() {
++        return driverName;
++    }
++
++    @Override
++    public String getDriverVersion() {
++        return "1.0";
++    }
++
++    @Override
++    public String getSchemaTerm() {
++        return "Schema";
++    }
++
++    @Override
++    public String getProcedureTerm() {
++        return "Procedure";
++    }
++
++    @Override
++    public String getCatalogTerm() {
++        return "Catalog";
++    }
++
++    @Override
++    public boolean supportsTransactions() {
++        return false;
++    }
++
++    @Override
++    public boolean supportsSavepoints() {
++        return false;
++    }
++
++    @Override
++    public boolean supportsReferentialIntegrity() {
++        return false;
++    }
++
++    @Override
++    public boolean supportsIndexes() {
++        return false;
++    }
++
++    @Override
++    public boolean supportsStoredCode() {
++        return false;
++    }
++
++    @Override
++    public Collection<DBPTransactionIsolation> getSupportedTransactionsIsolation() {
++        return null;
++    }
++
++    @Override
++    public boolean supportsBatchUpdates() {
++        return false;
++    }
++
++    @Override
++    public boolean supportsResultSetLimit() {
++        return true;
++    }
++
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
+new file mode 100644
+index 0000000..dc0e5d4
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
+@@ -0,0 +1,29 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.dbeaver.model.impl.sql.BasicSQLDialect;
++
++public class AdbcDialect extends BasicSQLDialect {
++
++    @NotNull
++    @Override
++    public String getDialectName() {
++        return "ADBC";
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
+new file mode 100644
+index 0000000..3374cb2
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
+@@ -0,0 +1,191 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.apache.arrow.vector.FieldVector;
++import org.apache.arrow.vector.VectorSchemaRoot;
++import org.apache.arrow.vector.ipc.ArrowReader;
++import org.apache.arrow.vector.types.pojo.Field;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.data.DBDValueMeta;
++import org.jkiss.dbeaver.model.exec.*;
++import org.jkiss.dbeaver.ext.adbc.arrow.ArrowColumnReader;
++import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
++
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Forward-only result set over an Arrow stream: batches are loaded on demand and values are read column-wise.
++ */
++public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
++
++    private final DBCSession session;
++    private final DBCStatement statement;
++    private final ArrowReader reader;
++    private final long limit;
++    private long toSkip;
++    private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
++    private ArrowColumnReader[] columns;
++    private VectorSchemaRoot root;
++    private int batchRow = -1;
++    private long fetched;
++
++    AdbcResultSet(
++        @NotNull DBCSession session,
++        @NotNull DBCStatement statement,
++        @NotNull ArrowReader reader,
++        long offset,
++        long limit
++    ) throws DBCException {
++        this.session = session;
++        this.statement = statement;
++        this.reader = reader;
++        this.toSkip = offset;
++        this.limit = limit;
++        try {
++            this.root = reader.getVectorSchemaRoot();
++        } catch (IOException e) {
++            throw new DBCException("Error reading Arrow schema", e);
++        }
++        int index = 0;
++        for (Field field : root.getSchema().getFields()) {
++            attributes.add(new AdbcAttributeMeta(field, index++));
++        }
++    }
++
++    @NotNull
++    @Override
++    public DBCSession getSession() {
++        return session;
++    }
++
++    @NotNull
++    @Override
++    public DBCStatement getSourceStatement() {
++        return statement;
++    }
++
++    @Nullable
++    @Override
++    public Object getAttributeValue(int index) throws DBCException {
++        if (columns == null || index < 0 || index >= columns.length) {
++            throw new DBCException("Column index " + index + " out of bounds");
++        }
++        return columns[index].read(batchRow);
++    }
++
++    @Nullable
++    @Override
++    public Object getAttributeValue(String name) throws DBCException {
++        for (AdbcAttributeMeta attribute : attributes) {
++            if (attribute.getName().equals(name)) {
++                return getAttributeValue(attribute.getOrdinalPosition());
++            }
++        }
++        throw new DBCException("Column '" + name + "' not found");
++    }
++
++    @Nullable
++    @Override
++    public DBDValueMeta getAttributeValueMeta(int index) {
++        return null;
++    }
++
++    @Nullable
++    @Override
++    public DBDValueMeta getRowMeta() {
++        return null;
++    }
++
++    @Override
++    public boolean nextRow() throws DBCException {
++        while (true) {
++            if (limit > 0 && fetched >= limit) {
++                return false;
++            }
++            if (columns == null || batchRow + 1 >= root.getRowCount()) {
++                if (!loadNextBatch()) {
++                    return false;
++                }
++                continue;
++            }
++            batchRow++;
++            if (toSkip > 0) {
++                toSkip--;
++                continue;
++            }
++            fetched++;
++            return true;
++        }
++    }
++
++    private boolean loadNextBatch() throws DBCException {
++        try {
++            if (!reader.loadNextBatch()) {
++                return false;
++            }
++        } catch (IOException e) {
++            throw new DBCException("Error reading Arrow batch", e);
++        }
++        List<FieldVector> vectors = root.getFieldVectors();
++        columns = new ArrowColumnReader[vectors.size()];
++        for (int i = 0; i < columns.length; i++) {
++            columns[i] = ArrowValues.reader(vectors.get(i));
++        }
++        batchRow = -1;
++        return true;
++    }
++
++    @Override
++    public boolean moveTo(int position) throws DBCException {
++        throw new DBCException("ADBC result sets are forward-only");
++    }
++
++    @NotNull
++    @Override
++    public DBCResultSetMetaData getMeta() {
++        return this;
++    }
++
++    @Override
++    public List<AdbcAttributeMeta> getAttributes() {
++        return attributes;
++    }
++
++    @Nullable
++    @Override
++    public String getResultSetName() {
++        return null;
++    }
++
++    @Nullable
++    @Override
++    public Object getFeature(String name) {
++        return null;
++    }
++
++    @Override
++    public void close() {
++        try {
++            reader.close();
++        } catch (IOException ignored) {
++        }
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java
+new file mode 100644
+index 0000000..3cf14dc
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java
+@@ -0,0 +1,101 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
++import org.jkiss.dbeaver.model.meta.Association;
++import org.jkiss.dbeaver.model.meta.Property;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.model.struct.DBSObject;
++import org.jkiss.dbeaver.model.struct.rdb.DBSSchema;
++import org.jkiss.utils.CommonUtils;
++
++import java.util.ArrayList;
++import java.util.Collection;
++import java.util.List;
++
++public class AdbcSchema implements DBSSchema {
++
++    private final AdbcCatalog catalog;
++    private final String name;
++    private final List<AdbcTable> tables = new ArrayList<>();
++
++    AdbcSchema(@NotNull AdbcCatalog catalog, @NotNull AdbcObjects.SchemaInfo info) {
++        this.catalog = catalog;
++        this.name = CommonUtils.notEmpty(info.name());
++        for (AdbcObjects.TableInfo tableInfo : info.tables()) {
++            tables.add(new AdbcTable(this, tableInfo));
++        }
++    }
++
++    @NotNull
++    @Override
++    @Property(viewable = true, order = 1)
++    public String getName() {
++        return name;
++    }
++
++    @Nullable
++    @Override
++    public String getDescription() {
++        return null;
++    }
++
++    @Override
++    public boolean isPersisted() {
++        return true;
++    }
++
++    @NotNull
++    @Override
++    public AdbcCatalog getParentObject() {
++        return catalog;
++    }
++
++    @NotNull
++    @Override
++    public AdbcDataSource getDataSource() {
++        return catalog.getDataSource();
++    }
++
++    @Association
++    public List<AdbcTable> getTables(@NotNull DBRProgressMonitor monitor) {
++        return tables;
++    }
++
++    @Override
++    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) {
++        return tables;
++    }
++
++    @Override
++    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) {
++        return AdbcCatalog.findByName(tables, childName);
++    }
++
++    @NotNull
++    @Override
++    public Class<? extends DBSObject> getPrimaryChildType(@Nullable DBRProgressMonitor monitor) {
++        return AdbcTable.class;
++    }
++
++    @Override
++    public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) {
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
+new file mode 100644
+index 0000000..9e612bd
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
+@@ -0,0 +1,71 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.exec.*;
++import org.jkiss.dbeaver.model.impl.AbstractSession;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++
++public class AdbcSession extends AbstractSession {
++
++    private final AdbcDataSource dataSource;
++
++    public AdbcSession(
++        @NotNull DBRProgressMonitor monitor,
++        @NotNull DBCExecutionPurpose purpose,
++        @NotNull String taskTitle,
++        @NotNull AdbcDataSource dataSource
++    ) {
++        super(monitor, purpose, taskTitle);
++        this.dataSource = dataSource;
++    }
++
++    @NotNull
++    @Override
++    public DBCExecutionContext getExecutionContext() {
++        return dataSource;
++    }
++
++    @NotNull
++    @Override
++    public AdbcDataSource getDataSource() {
++        return dataSource;
++    }
++
++    @NotNull
++    @Override
++    public AdbcStatement prepareStatement(
++        @NotNull DBCStatementType type,
++        @NotNull String query,
++        boolean scrollable,
++        boolean updatable,
++        boolean returnGeneratedKeys
++    ) {
++        return new AdbcStatement(this, query);
++    }
++
++    @Override
++    public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBCException {
++        try {
++            dataSource.getAdbcConnection().cancel();
++        } catch (Exception e) {
++            throw new DBCException("Error cancelling ADBC operation", e);
++        }
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
+new file mode 100644
+index 0000000..1ef5c0f
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
+@@ -0,0 +1,137 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.apache.arrow.adbc.core.AdbcException;
++import org.apache.arrow.adbc.core.AdbcStatement.QueryResult;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.DBException;
++import org.jkiss.dbeaver.Log;
++import org.jkiss.dbeaver.model.exec.DBCException;
++import org.jkiss.dbeaver.model.exec.DBCResultSet;
++import org.jkiss.dbeaver.model.impl.AbstractStatement;
++import org.jkiss.dbeaver.model.qm.QMUtils;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++
++public class AdbcStatement extends AbstractStatement<AdbcSession> {
++
++    private static final Log log = Log.getLog(AdbcStatement.class);
++
++    private final String query;
++    private org.apache.arrow.adbc.core.AdbcStatement statement;
++    private QueryResult queryResult;
++    private boolean resultSetOpened;
++    private long offset;
++    private long limit;
++
++    AdbcStatement(@NotNull AdbcSession session, @NotNull String query) {
++        super(session);
++        this.query = query;
++        if (isQMLoggingEnabled()) {
++            QMUtils.getDefaultHandler().handleStatementOpen(this);
++        }
++    }
++
++    @Nullable
++    @Override
++    public String getQueryString() {
++        return query;
++    }
++
++    @Override
++    public boolean executeStatement() throws DBCException {
++        try {
++            statement = getSession().getDataSource().getAdbcConnection().createStatement();
++            statement.setSqlQuery(query);
++            queryResult = statement.executeQuery();
++            return true;
++        } catch (AdbcException e) {
++            throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
++        }
++    }
++
++    @Nullable
++    @Override
++    public DBCResultSet openResultSet() throws DBCException {
++        if (queryResult == null) {
++            return null;
++        }
++        resultSetOpened = true;
++        return new AdbcResultSet(getSession(), this, queryResult.getReader(), offset, limit);
++    }
++
++    @Override
++    public long getUpdateRowCount() {
++        return queryResult == null ? -1 : queryResult.getAffectedRows();
++    }
++
++    @Override
++    public boolean nextResults() {
++        return false;
++    }
++
++    @Override
++    public void setLimit(long offset, long limit) {
++        this.offset = offset;
++        this.limit = limit;
++    }
++
++    @Nullable
++    @Override
++    public Throwable[] getStatementWarnings() {
++        return null;
++    }
++
++    @Override
++    public void setStatementTimeout(int timeout) {
++    }
++
++    @Override
++    public void setResultsFetchSize(int fetchSize) {
++    }
++
++    @Override
++    public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBException {
++        if (statement != null) {
++            try {
++                statement.cancel();
++            } catch (AdbcException e) {
++                throw new DBCException("Error cancelling ADBC statement", e);
++            }
++        }
++    }
++
++    @Override
++    public void close() throws DBException {
++        try {
++            // An opened result set owns the Arrow stream and closes it itself
++            if (queryResult != null && !resultSetOpened) {
++                queryResult.close();
++            }
++            if (statement != null) {
++                statement.close();
++            }
++        } catch (Exception e) {
++            log.debug("Error closing ADBC statement", e);
++        } finally {
++            queryResult = null;
++            statement = null;
++            super.close();
++        }
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
+new file mode 100644
+index 0000000..92c3dac
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
+@@ -0,0 +1,142 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.apache.arrow.vector.types.pojo.Field;
++import org.apache.arrow.vector.types.pojo.Schema;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.DBException;
++import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
++import org.jkiss.dbeaver.model.exec.DBCException;
++import org.jkiss.dbeaver.model.meta.Association;
++import org.jkiss.dbeaver.model.meta.Property;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.model.struct.DBSEntity;
++import org.jkiss.dbeaver.model.struct.DBSEntityAssociation;
++import org.jkiss.dbeaver.model.struct.DBSEntityConstraint;
++import org.jkiss.dbeaver.model.struct.DBSEntityType;
++import org.jkiss.utils.CommonUtils;
++
++import java.util.ArrayList;
++import java.util.Collection;
++import java.util.Collections;
++import java.util.List;
++
++public class AdbcTable implements DBSEntity {
++
++    private final AdbcSchema schema;
++    private final String name;
++    private final String tableType;
++    private List<AdbcTableColumn> columns;
++
++    AdbcTable(@NotNull AdbcSchema schema, @NotNull AdbcObjects.TableInfo info) {
++        this.schema = schema;
++        this.name = CommonUtils.notEmpty(info.name());
++        this.tableType = info.type();
++    }
++
++    @NotNull
++    @Override
++    @Property(viewable = true, order = 1)
++    public String getName() {
++        return name;
++    }
++
++    @Nullable
++    @Property(viewable = true, order = 2)
++    public String getTableType() {
++        return tableType;
++    }
++
++    @Nullable
++    @Override
++    public String getDescription() {
++        return null;
++    }
++
++    @Override
++    public boolean isPersisted() {
++        return true;
++    }
++
++    @NotNull
++    @Override
++    public AdbcSchema getParentObject() {
++        return schema;
++    }
++
++    @NotNull
++    @Override
++    public AdbcDataSource getDataSource() {
++        return schema.getDataSource();
++    }
++
++    @NotNull
++    @Override
++    public DBSEntityType getEntityType() {
++        return tableType != null && tableType.toUpperCase().contains("VIEW") ? DBSEntityType.VIEW : DBSEntityType.TABLE;
++    }
++
++    @Association
++    @NotNull
++    @Override
++    public synchronized List<AdbcTableColumn> getAttributes(@NotNull DBRProgressMonitor monitor) throws DBException {
++        if (columns == null) {
++            try {
++                String catalogName = schema.getParentObject().getName();
++                Schema arrowSchema = getDataSource().getAdbcConnection().getTableSchema(
++                    catalogName.isEmpty() ? null : catalogName,
++                    schema.getName().isEmpty() ? null : schema.getName(),
++                    name);
++                List<AdbcTableColumn> result = new ArrayList<>();
++                int position = 1;
++                for (Field field : arrowSchema.getFields()) {
++                    result.add(new AdbcTableColumn(this, field, position++));
++                }
++                columns = result;
++            } catch (Exception e) {
++                throw new DBCException("Error reading schema of table '" + name + "'", e);
++            }
++        }
++        return columns;
++    }
++
++    @Nullable
++    @Override
++    public AdbcTableColumn getAttribute(@NotNull DBRProgressMonitor monitor, @NotNull String attributeName) throws DBException {
++        return AdbcCatalog.findByName(getAttributes(monitor), attributeName);
++    }
++
++    @Nullable
++    @Override
++    public Collection<? extends DBSEntityConstraint> getConstraints(@NotNull DBRProgressMonitor monitor) {
++        return Collections.emptyList();
++    }
++
++    @Nullable
++    @Override
++    public Collection<? extends DBSEntityAssociation> getAssociations(@NotNull DBRProgressMonitor monitor) {
++        return Collections.emptyList();
++    }
++
++    @Nullable
++    @Override
++    public Collection<? extends DBSEntityAssociation> getReferences(@NotNull DBRProgressMonitor monitor) {
++        return Collections.emptyList();
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTableColumn.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTableColumn.java
+new file mode 100644
+index 0000000..ccd047e
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTableColumn.java
+@@ -0,0 +1,142 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.apache.arrow.vector.types.pojo.Field;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.ext.adbc.arrow.ArrowColumnType;
++import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
++import org.jkiss.dbeaver.model.DBPDataKind;
++import org.jkiss.dbeaver.model.meta.Property;
++import org.jkiss.dbeaver.model.struct.DBSEntityAttribute;
++
++public class AdbcTableColumn implements DBSEntityAttribute {
++
++    private final AdbcTable table;
++    private final String name;
++    private final boolean nullable;
++    private final int position;
++    private final ArrowColumnType type;
++
++    AdbcTableColumn(@NotNull AdbcTable table, @NotNull Field field, int position) {
++        this.table = table;
++        this.name = field.getName();
++        this.nullable = field.isNullable();
++        this.position = position;
++        this.type = ArrowValues.columnType(field);
++    }
++
++    @NotNull
++    @Override
++    @Property(viewable = true, order = 1)
++    public String getName() {
++        return name;
++    }
++
++    @NotNull
++    @Override
++    @Property(viewable = true, order = 2)
++    public String getTypeName() {
++        return type.typeName();
++    }
++
++    @NotNull
++    @Override
++    public String getFullTypeName() {
++        return type.typeName();
++    }
++
++    @Override
++    public int getTypeID() {
++        return type.sqlType();
++    }
++
++    @NotNull
++    @Override
++    public DBPDataKind getDataKind() {
++        return DBPDataKind.valueOf(type.dataKind());
++    }
++
++    @Nullable
++    @Override
++    public Integer getScale() {
++        return type.scale();
++    }
++
++    @Nullable
++    @Override
++    public Integer getPrecision() {
++        return type.precision();
++    }
++
++    @Override
++    public long getMaxLength() {
++        return type.maxLength();
++    }
++
++    @Override
++    public long getTypeModifiers() {
++        return 0;
++    }
++
++    @Override
++    @Property(viewable = true, order = 3)
++    public int getOrdinalPosition() {
++        return position;
++    }
++
++    @Override
++    @Property(viewable = true, order = 4)
++    public boolean isRequired() {
++        return !nullable;
++    }
++
++    @Override
++    public boolean isAutoGenerated() {
++        return false;
++    }
++
++    @Nullable
++    @Override
++    public String getDefaultValue() {
++        return null;
++    }
++
++    @Nullable
++    @Override
++    public String getDescription() {
++        return null;
++    }
++
++    @Override
++    public boolean isPersisted() {
++        return true;
++    }
++
++    @NotNull
++    @Override
++    public AdbcTable getParentObject() {
++        return table;
++    }
++
++    @NotNull
++    @Override
++    public AdbcDataSource getDataSource() {
++        return table.getDataSource();
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java
+new file mode 100644
+index 0000000..30e69cc
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java
+@@ -0,0 +1,32 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.dbeaver.model.DBPDataSource;
++import org.jkiss.dbeaver.model.data.DBDFormatSettings;
++import org.jkiss.dbeaver.model.data.DBDValueHandler;
++import org.jkiss.dbeaver.model.data.DBDValueHandlerProvider;
++import org.jkiss.dbeaver.model.impl.data.DefaultValueHandler;
++import org.jkiss.dbeaver.model.struct.DBSTypedObject;
++
++public class AdbcValueHandlerProvider implements DBDValueHandlerProvider {
++
++    @Override
++    public DBDValueHandler getValueHandler(DBPDataSource dataSource, DBDFormatSettings preferences, DBSTypedObject typedObject) {
++        return DefaultValueHandler.INSTANCE;
++    }
++}
+diff --git a/plugins/pom.xml b/plugins/pom.xml
+index fa64d5b..7efd05a 100644
+--- a/plugins/pom.xml
++++ b/plugins/pom.xml
+@@ -50,6 +50,7 @@
+         <module>org.jkiss.dbeaver.ext.derby</module>
+         <module>org.jkiss.dbeaver.ext.dameng</module>
+         <module>org.jkiss.dbeaver.ext.mimer</module>
++        <module>org.jkiss.dbeaver.ext.adbc</module>
+         <module>org.jkiss.dbeaver.ext.duckdb</module>
+         <module>org.jkiss.dbeaver.ext.exasol</module>
+         <module>org.jkiss.dbeaver.ext.firebird</module>
