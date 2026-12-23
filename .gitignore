@@ -10,6 +10,7 @@
 # Fetched jars and native drivers (see scripts/fetch-plugin-libs.sh, bench/fetch-native.sh)
 **/*.jar
 **/*.so
+**/*.dylib
 plugin/org.jkiss.dbeaver.ext.adbc/lib/*.jar
 bench/lib/
 bench/native/
