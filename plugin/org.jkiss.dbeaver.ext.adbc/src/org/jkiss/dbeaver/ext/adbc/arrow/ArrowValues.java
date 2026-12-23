@@ -42,7 +42,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -213,7 +212,7 @@ public final class ArrowValues {
             ArrowColumnReader key = reader(entry.get(0), dictionaries);
             ArrowColumnReader value = reader(entry.get(1), dictionaries);
             return row -> {
-                Map<Object, Object> result = new LinkedHashMap<>();
+                Map<Object, Object> result = new NestedMap<>();
                 for (int i = v.getElementStartIndex(row), end = v.getElementEndIndex(row); i < end; i++) {
                     result.put(key.read(i), value.read(i));
                 }
@@ -239,7 +238,7 @@ public final class ArrowValues {
                 readers[i] = reader(children.get(i), dictionaries);
             }
             return row -> {
-                Map<String, Object> result = new LinkedHashMap<>();
+                Map<String, Object> result = new NestedMap<>();
                 for (int i = 0; i < names.length; i++) {
                     result.put(names[i], readers[i].read(row));
                 }
@@ -288,7 +287,7 @@ public final class ArrowValues {
         if (value instanceof Text text) {
             return text.toString();
         } else if (value instanceof Map<?, ?> map) {
-            Map<String, Object> result = new LinkedHashMap<>();
+            Map<String, Object> result = new NestedMap<>();
             map.forEach((k, v) -> result.put(String.valueOf(plain(k)), plain(v)));
             return result;
         } else if (value instanceof List<?> list) {
