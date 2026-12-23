@@ -88,6 +88,17 @@ On wide, mixed-type results the plugin path beats JDBC by 3.3x–3.7x on DuckDB 
 
 Full write-up, type-parity tables and reproduce steps: [`bench/BENCH.md`](bench/BENCH.md). Native driver libraries and generated `data/bench.duckdb` / `data/bench.sqlite` are not committed (they are large); `bench/fetch-native.sh` downloads `libduckdb.so` and `libadbc_driver_sqlite.so` into `bench/native/`. The harness needs the plugin jar plus `org.jkiss.dbeaver.model` and `org.jkiss.utils` from the DBeaver build (see `bench/run_bench.sh` and `bench/pom.xml`).
 
+### macOS arm64 (Apple M4)
+
+Same benchmark on an Apple M4 (10 cores, 24 GB), warm median of 9 rounds, plugin path (c') vs JDBC (a):
+
+| engine | narrow_1m | wide_1m | wide_100k |
+|---|---|---|---|
+| duckdb | 101 vs 65 ms (0.64x) | 685 vs 2306 ms (3.37x) | 32 vs 172 ms (5.38x) |
+| sqlite | 250 vs 411 ms (1.64x) | 1152 vs 3515 ms (3.05x) | 131 vs 294 ms (2.24x) |
+
+The machine had background load (1-minute load average 7.8–18.5 on 10 cores, from a Docker VM and other apps), so treat these as indicative. The pattern matches Linux: ADBC wins on wide, mixed-type results, and DuckDB `narrow_1m` stays faster over JDBC. Full table, caveats and raw data: [`bench/BENCH.md`](bench/BENCH.md#macos-arm64-apple-m4) and `bench/results/macos-arm64/`. Type parity on macOS matches the Linux results.
+
 ## Type parity
 
 Values were compared after normalizing Java classes (for example `java.sql.Timestamp` vs `LocalDateTime`, or `BigDecimal` scale). Full output: `bench/parity-duckdb.json`, `bench/parity-sqlite.json`.

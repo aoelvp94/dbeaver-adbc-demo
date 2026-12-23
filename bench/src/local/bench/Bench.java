@@ -86,7 +86,9 @@ public class Bench {
                 heapPeak += pool.getPeakUsage().getUsed();
             }
         }
-        long rssPeakKb = Files.readAllLines(Path.of("/proc/self/status")).stream()
+        // Linux: VmHWM from /proc. Elsewhere -1; run_bench.sh fills it in from "/usr/bin/time -l" on macOS.
+        Path status = Path.of("/proc/self/status");
+        long rssPeakKb = !Files.exists(status) ? -1 : Files.readAllLines(status).stream()
             .filter(l -> l.startsWith("VmHWM:")).map(l -> l.replaceAll("\\D", "")).mapToLong(Long::parseLong).findFirst().orElse(-1);
         StringBuilder ts = new StringBuilder();
         for (double t : times) {
