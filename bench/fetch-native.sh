@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Download the native ADBC drivers used by the benchmark into ./native/
-#   libduckdb.so          DuckDB (entrypoint duckdb_adbc_init); prefers 2.0.0
-#   libadbc_driver_sqlite.so  from the adbc-driver-sqlite 1.13.0 manylinux wheel
+# Download the native ADBC drivers into ./native/ for the current platform (Linux or macOS, x86_64 or arm64)
+#   libduckdb.so | libduckdb.dylib   DuckDB 2.0.0 (entrypoint duckdb_adbc_init)
+#   libadbc_driver_sqlite.so         from the adbc-driver-sqlite 1.13.0 wheel (named .so on macOS too)
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p native
@@ -9,21 +9,30 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 DUCKDB_VER=${DUCKDB_VER:-2.0.0}
-if ! curl -fsSIL "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VER}/libduckdb-linux-amd64.zip" >/dev/null 2>&1; then
-  DUCKDB_VER=${DUCKDB_FALLBACK_VER:-1.4.2}
-fi
-echo "fetching libduckdb.so from DuckDB v${DUCKDB_VER}"
-curl -fsSL -o "$tmp/duckdb.zip" "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VER}/libduckdb-linux-amd64.zip"
-unzip -qo "$tmp/duckdb.zip" -d "$tmp/duckdb"
-cp -f "$tmp/duckdb/libduckdb.so" native/libduckdb.so
+case "$(uname -s)" in
+  Linux)  os=linux; ext=so;    wheel_os=manylinux ;;
+  Darwin) os=osx;   ext=dylib; wheel_os=macosx ;;
+  *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+  x86_64)        arch=amd64; wheel_arch=x86_64 ;;
+  arm64|aarch64) arch=arm64; if [ "$os" = osx ]; then wheel_arch=arm64; else wheel_arch=aarch64; fi ;;
+  *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+
+echo "fetching libduckdb.$ext from DuckDB v${DUCKDB_VER} ($os-$arch)"
+curl -fsSL -o "$tmp/duckdb.tar.gz" \
+  "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VER}/duckdb-shared-libs-$os-$arch.tar.gz"
+mkdir "$tmp/duckdb"
+tar xzf "$tmp/duckdb.tar.gz" -C "$tmp/duckdb"
+cp -f "$tmp/duckdb/libduckdb.$ext" "native/libduckdb.$ext"
 
 WHEEL_URL=$(curl -fsSL https://pypi.org/pypi/adbc-driver-sqlite/1.13.0/json \
   | python3 -c "import json,sys; files=json.load(sys.stdin)['urls'];
-print(next(f['url'] for f in files if 'manylinux' in f['filename'] and 'x86_64' in f['filename'] and f['filename'].endswith('.whl')))")
+print(next(f['url'] for f in files if '$wheel_os' in f['filename'] and f['filename'].endswith('$wheel_arch.whl')))")
 echo "fetching adbc-driver-sqlite 1.13.0 wheel"
 curl -fsSL -o "$tmp/sqlite.whl" "$WHEEL_URL"
-unzip -qo "$tmp/wheel" 2>/dev/null || true
 unzip -qo "$tmp/sqlite.whl" -d "$tmp/wheel"
 so=$(find "$tmp/wheel" -name 'libadbc_driver_sqlite*.so' | head -n1)
 cp -f "$so" native/libadbc_driver_sqlite.so
-ls -l native/libduckdb.so native/libadbc_driver_sqlite.so
+ls -l "native/libduckdb.$ext" native/libadbc_driver_sqlite.so

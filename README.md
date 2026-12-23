@@ -48,6 +48,18 @@ After the product build, drop the plugin jar into the CE distribution and regist
 
 `adbc.driver`, `adbc.entrypoint` and `adbc.database-option` can be overridden per connection.
 
+### macOS (Apple Silicon)
+
+`adbc-driver-jni` 0.25.0 ships `libadbc_driver_jni.dylib` for `aarch_64`, so the plugin runs natively. `bench/fetch-native.sh` picks the DuckDB and SQLite drivers for the current OS and architecture (`libduckdb.dylib`; the SQLite wheel keeps the `.so` name on macOS). The CE build writes `DBeaver.app` under `dbeaver/product/community/target/products/org.jkiss.dbeaver.core.product/macosx/cocoa/aarch64/`; install the plugin into it with `scripts/install-plugin.sh <plugin-jar> <DBeaver.app>`.
+
+```bash
+bench/fetch-native.sh
+JAVA_HOME=/path/to/jdk-21/Contents/Home \
+  scripts/run-macos.sh /path/to/DBeaver.app duckdb /path/to/demo.duckdb
+```
+
+`scripts/run-macos.sh` starts DBeaver with its own workspace (`-data`, default `dbeaver-ce-local/workspace`), so it does not open or change the connections of an installed DBeaver in `~/Library/DBeaverData`. The built product has no bundled JRE, so `JAVA_HOME` must point to a JDK 21. Quit DBeaver before launching it again for the other engine: a second launch on the same workspace waits instead of opening the connection in the running window.
+
 ## Benchmark
 
 Local box: 8 vCPU, 15 GB RAM, Linux x86_64, Temurin JDK 21.0.13. Generated 2026-11-16 14:18 (UTC+4). Every cell is the warm median of 5 measured rounds after 2 warmup rounds, each engine/shape/mode combination in a fresh JVM (`-Xms2g -Xmx2g`). RSS is process peak (`VmHWM`). Raw data: `bench/bench.json`.
