@@ -33,7 +33,8 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private static final Log log = Log.getLog(AdbcStatement.class);
 
     private final String query;
-    private org.apache.arrow.adbc.core.AdbcStatement statement;
+    // Read by the thread that cancels
+    private volatile org.apache.arrow.adbc.core.AdbcStatement statement;
     private QueryResult queryResult;
     private boolean resultSetOpened;
     private long offset;
@@ -56,11 +57,15 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     @Override
     public boolean executeStatement() throws DBCException {
         try {
-            statement = getSession().getDataSource().getAdbcConnection().createStatement();
-            statement.setSqlQuery(query);
-            queryResult = statement.executeQuery();
-            return true;
-        } catch (AdbcException e) {
+            return getSession().getDataSource().callExclusively(getSession().getProgressMonitor(), adbc -> {
+                statement = adbc.createStatement();
+                statement.setSqlQuery(query);
+                queryResult = statement.executeQuery();
+                return true;
+            });
+        } catch (DBCException e) {
+            throw e;
+        } catch (Exception e) {
             throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
         }
     }

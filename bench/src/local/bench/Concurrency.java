@@ -1,0 +1,242 @@
+package local.bench;
+
+import org.jkiss.dbeaver.ext.adbc.model.*;
+import org.jkiss.dbeaver.model.exec.*;
+import org.jkiss.dbeaver.model.runtime.VoidProgressMonitor;
+
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Usage: Concurrency engine dataDir nativeDir [secondsPerCheck]. Uses one AdbcDataSource from several threads, as
+ * DBeaver does, and exits with status 1 if any check fails. Needs the wide_100k table from Setup.
+ */
+public class Concurrency {
+
+    static final int ROWS = 5000;
+    static final String QUERY = "SELECT * FROM wide_100k LIMIT " + ROWS;
+    static boolean failed;
+
+    public static void main(String[] args) throws Exception {
+        Engines e = Engines.of(args[0], Path.of(args[1]), Path.of(args[2]));
+        double seconds = args.length > 3 ? Double.parseDouble(args[3]) : 3;
+
+        // A new data source per round, so that every round reads the navigator objects instead of using the cache
+        race("query while metadata loads", seconds, () -> {
+            try (Source s = new Source(e)) {
+                together(() -> query(s.ds, QUERY, ROWS), () -> metadata(s.ds));
+            }
+        });
+        try (Source s = new Source(e)) {
+            race("two SQL editors", seconds, () -> together(() -> query(s.ds, QUERY, ROWS), () -> query(s.ds, QUERY, ROWS)));
+        }
+        check("metadata and query on the thread that holds an open result", () -> {
+            try (Source s = new Source(e); DBCSession session = session(s.ds, DBeaverHarness.MONITOR)) {
+                DBCStatement st = execute(session, QUERY);
+                try (DBCResultSet rs = st.openResultSet()) {
+                    int rows = 0;
+                    while (rs.nextRow()) {
+                        if (++rows == 10) {
+                            metadata(s.ds);
+                            query(s.ds, QUERY, ROWS);
+                        }
+                    }
+                    expect(ROWS, rows);
+                }
+                st.close();
+            }
+        });
+        check("query after a partly fetched, closed result", () -> {
+            try (Source s = new Source(e)) {
+                try (DBCSession session = session(s.ds, DBeaverHarness.MONITOR)) {
+                    DBCStatement st = execute(session, "SELECT * FROM wide_100k");
+                    try (DBCResultSet rs = st.openResultSet()) {
+                        expect(1, rs.nextRow() ? 1 : 0);
+                    }
+                    st.close();
+                }
+                query(s.ds, QUERY, ROWS);
+            }
+        });
+        if (e.name().equals("duckdb")) { // the SQLite ADBC driver does not implement cancel
+            check("cancel a running query", () -> cancelRunning(e));
+        }
+        System.exit(failed ? 1 : 0);
+    }
+
+    /** Cancels a query that would run for minutes; the connection must then be usable. */
+    static void cancelRunning(Engines e) throws Exception {
+        try (Source s = new Source(e); DBCSession session = session(s.ds, DBeaverHarness.MONITOR)) {
+            DBCStatement st = session.prepareStatement(DBCStatementType.QUERY,
+                "SELECT count(*) FROM range(600000000000) t(i) WHERE i % 7 = 3", false, false, false);
+            CountDownLatch started = new CountDownLatch(1);
+            Future<String> run = POOL.submit(() -> {
+                try {
+                    started.countDown();
+                    st.executeStatement();
+                    try (DBCResultSet rs = st.openResultSet()) {
+                        rs.nextRow();
+                    }
+                    return "finished";
+                } catch (DBCException ex) {
+                    return "cancelled";
+                }
+            });
+            started.await();
+            Thread.sleep(500);
+            // The first metadata call blocks in the driver until the query stops; the second one waits behind it
+            Future<?> metadata = POOL.submit(() -> s.ds.getCatalogs(DBeaverHarness.MONITOR));
+            Thread.sleep(300);
+            AtomicBoolean cancelled = new AtomicBoolean();
+            Future<?> waiting = POOL.submit(() -> s.ds.getCatalogs(new VoidProgressMonitor() {
+                @Override
+                public boolean isCanceled() {
+                    return cancelled.get();
+                }
+            }));
+            Thread.sleep(300);
+            System.out.println("  while the query runs: metadata done=" + metadata.isDone() + ", second metadata call done=" + waiting.isDone());
+            try {
+                if (!waiting.isDone()) {
+                    cancelled.set(true);
+                    try {
+                        waiting.get(2, TimeUnit.SECONDS);
+                        throw new IllegalStateException("cancelled metadata call returned a result");
+                    } catch (ExecutionException ex) {
+                        System.out.println("  cancelled wait: " + message(ex));
+                    }
+                }
+            } finally {
+                st.cancelBlock(DBeaverHarness.MONITOR, null);
+            }
+            String outcome = run.get(5, TimeUnit.SECONDS);
+            if (!outcome.equals("cancelled")) throw new IllegalStateException("query " + outcome);
+            metadata.get(5, TimeUnit.SECONDS);
+            st.close();
+            query(s.ds, QUERY, ROWS);
+        }
+    }
+
+    static final ExecutorService POOL = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r);
+        t.setDaemon(true);
+        return t;
+    });
+
+    interface Task {
+        void run() throws Exception;
+    }
+
+    record Source(AdbcDataSource ds) implements AutoCloseable {
+        Source(Engines e) throws Exception {
+            this(DBeaverHarness.open(e.harnessParams(), e.dbPath()));
+        }
+
+        @Override
+        public void close() {
+            ds.close();
+        }
+    }
+
+    /** Runs both tasks from a common start and waits for both before reporting the first error. */
+    static void together(Task a, Task b) throws Exception {
+        CyclicBarrier start = new CyclicBarrier(2);
+        List<Future<?>> futures = new ArrayList<>();
+        for (Task t : List.of(a, b)) {
+            futures.add(POOL.submit(() -> {
+                start.await();
+                t.run();
+                return null;
+            }));
+        }
+        Exception first = null;
+        for (Future<?> f : futures) {
+            try {
+                f.get(30, TimeUnit.SECONDS);
+            } catch (Exception ex) {
+                if (first == null) first = ex;
+            }
+        }
+        if (first != null) throw first;
+    }
+
+    static void race(String name, double seconds, Task round) {
+        int rounds = 0, failures = 0;
+        String error = null;
+        for (long end = System.nanoTime() + (long) (seconds * 1e9); System.nanoTime() < end; rounds++) {
+            try {
+                round.run();
+            } catch (Exception ex) {
+                failures++;
+                if (error == null) error = message(ex);
+            }
+        }
+        report(name, failures == 0, failures + " of " + rounds + " rounds failed" + (error == null ? "" : ": " + error));
+    }
+
+    static void check(String name, Task task) {
+        try {
+            task.run();
+            report(name, true, "ok");
+        } catch (Exception ex) {
+            report(name, false, message(ex));
+        }
+    }
+
+    static void report(String name, boolean ok, String detail) {
+        failed |= !ok;
+        System.out.println((ok ? "PASS " : "FAIL ") + name + " (" + detail + ")");
+    }
+
+    static String message(Throwable t) {
+        while (t.getCause() != null) t = t.getCause();
+        return t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage()).lines().findFirst().orElse("");
+    }
+
+    static void metadata(AdbcDataSource ds) throws Exception {
+        for (AdbcCatalog c : ds.getCatalogs(DBeaverHarness.MONITOR)) {
+            for (AdbcSchema s : c.getSchemas(DBeaverHarness.MONITOR)) {
+                for (AdbcTable t : s.getTables(DBeaverHarness.MONITOR)) {
+                    if (t.getName().equals("wide_100k")) {
+                        expect(11, t.getAttributes(DBeaverHarness.MONITOR).size());
+                        return;
+                    }
+                }
+            }
+        }
+        throw new IllegalStateException("wide_100k not found");
+    }
+
+    static void query(AdbcDataSource ds, String sql, int expectedRows) throws Exception {
+        try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+            DBCStatement st = execute(session, sql);
+            int rows = 0;
+            try (DBCResultSet rs = st.openResultSet()) {
+                while (rs.nextRow()) rows++;
+            }
+            st.close();
+            expect(expectedRows, rows);
+        }
+    }
+
+    static DBCSession session(AdbcDataSource ds, VoidProgressMonitor monitor) {
+        return ds.openSession(monitor, DBCExecutionPurpose.USER, "");
+    }
+
+    static DBCStatement execute(DBCSession session, String sql) throws Exception {
+        DBCStatement st = session.prepareStatement(DBCStatementType.QUERY, sql, false, false, false);
+        try {
+            st.executeStatement();
+            return st;
+        } catch (Exception ex) {
+            st.close();
+            throw ex;
+        }
+    }
+
+    static void expect(int expected, int actual) {
+        if (expected != actual) throw new IllegalStateException("expected " + expected + ", got " + actual);
+    }
+}
