@@ -228,7 +228,7 @@ The table editor also lists `ENUM` columns as `UTINYINT`: a schema-only lookup r
 
 Remaining differences on SQLite:
 
-- If a column's type changes in a later batch, the query fails with `Type mismatch in column 1: expected INT64 but got STRING/BINARY`. The driver fixes the column type from the first rows; the test table changes type at row 2500. JDBC reads it.
+- If a column's type changes in a later batch, the query fails with `Type mismatch in column 1: expected INT64 but got STRING/BINARY`. The driver fixes the column type from the first rows; the test table changes type at row 2500. JDBC reads it. In the DBeaver window there is no visible error: "Fetch All Data" stops at 2,048 of the 3,000 rows, and the error is only in the workspace's `.metadata/.log`.
 - If the first rows already mix integers, reals, text and blobs, every value arrives as bytes, and the integer `1` as the text `1.000000e+00`.
 - Declared `BOOLEAN` columns read as `0`/`1`, and `DATETIME` columns as their stored text.
 

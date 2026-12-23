@@ -122,7 +122,7 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 - A single shared native connection is reused rather than a pool per session.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The table editor lists DuckDB `ENUM` columns as `UTINYINT`; query results show the values as `VARCHAR`.
-- A SQLite query fails if a column changes type after the first batch of rows, because the ADBC driver fixes column types from the first rows.
+- If a SQLite column changes type after the first batch of rows, the result is cut short, because the ADBC driver fixes column types from the first rows. DBeaver shows only the rows read before the error (2,048 of 3,000 in the test table), with no visible message; the error is only in the workspace's `.metadata/.log`.
 
 An earlier version of this list said the table editor column list was empty. It is not: the editor loads every column (`screenshots/table-editor.png` reports "11 items" for the 11 columns of `wide_100k`), but under Xvfb the rows were not painted. On a native macOS build the editor shows names, types and positions (`screenshots/table-editor-macos.png`).
 
