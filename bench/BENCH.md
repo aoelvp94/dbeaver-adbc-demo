@@ -240,3 +240,29 @@ java -cp "out:$(cat cp-final.txt)" local.bench.TypesSetup data
 java --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED \
   -cp "out:$(cat cp-final.txt)" local.bench.Parity duckdb data native t_
 ```
+
+## Concurrent use of one connection
+
+The plugin has one ADBC connection per data source. DuckDB fails with `connection has an open result; drain or destroy it before starting a new query` when two threads start work on that connection at the same moment, for example a query and the SQL editor's background metadata lookup, or two SQL editors. An open or partly fetched result alone does not cause it. SQLite is not affected.
+
+The plugin now starts queries and reads metadata one thread at a time. Fetching rows and cancelling do not wait. While DuckDB is computing the rows of a slow query, metadata and other queries on the same data source wait for it, and that wait can be cancelled.
+
+`local.bench.Concurrency` covers these cases and exits with status 1 on a failure. On macOS arm64, about a third of the DuckDB rounds failed before the change and none after it.
+
+```
+java --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED \
+  -cp "out:$(cat cp-final.txt)" local.bench.Concurrency duckdb data native
+```
+
+## Closing isolated contexts
+
+DBeaver opens an "isolated" execution context for some jobs and closes it afterwards. The plugin used to hand out the data source itself, so closing the context closed the live connection. This happened with drivers that are not marked `embedded` (`adbc_custom`) when a SQL editor closed, after an export with "Use separate connections" ticked (off by default in the wizard), and after an import into the database with "open new connections" (on by default; read in the code, not run). `adbc_duckdb` and `adbc_sqlite` are marked `embedded`, so they were affected only if the global SQL editor preference was set to always use a separate connection.
+
+An isolated context now ends without closing the connection. It still shares that connection, so it sees temporary tables and in-memory databases, but it is not a separate database session.
+
+`local.bench.IsolatedContext` runs DBeaver's own `DatabaseTransferProducer` and the open/close cases, and exits with status 1 on a failure:
+
+```
+java --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED \
+  -cp "out:$(cat cp-final.txt)" local.bench.IsolatedContext duckdb data native
+```
