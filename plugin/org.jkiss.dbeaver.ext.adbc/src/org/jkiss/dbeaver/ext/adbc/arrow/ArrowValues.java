@@ -24,6 +24,8 @@ import org.apache.arrow.vector.complex.LargeListVector;
 import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.complex.MapVector;
 import org.apache.arrow.vector.complex.StructVector;
+import org.apache.arrow.vector.dictionary.Dictionary;
+import org.apache.arrow.vector.dictionary.DictionaryProvider;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
@@ -53,7 +55,20 @@ public final class ArrowValues {
     }
 
     public static ArrowColumnReader reader(FieldVector vector) {
-        ArrowColumnReader raw = rawReader(vector);
+        return reader(vector, null);
+    }
+
+    /**
+     * As {@link #reader(FieldVector)}, decoding dictionary-encoded vectors (such as DuckDB ENUM), at any nesting depth,
+     * to their values through {@code dictionaries}, which is the {@code ArrowReader} the batch came from.
+     */
+    public static ArrowColumnReader reader(FieldVector vector, DictionaryProvider dictionaries) {
+        Dictionary dictionary = dictionary(vector.getField(), dictionaries);
+        if (dictionary != null && vector instanceof BaseIntVector indices) {
+            ArrowColumnReader values = reader(dictionary.getVector(), dictionaries);
+            return row -> vector.isNull(row) ? null : values.read((int) indices.getValueAsLong(row));
+        }
+        ArrowColumnReader raw = rawReader(vector, dictionaries);
         return row -> vector.isNull(row) ? null : raw.read(row);
     }
 
@@ -64,14 +79,29 @@ public final class ArrowValues {
      * Every other type goes through {@link #reader(FieldVector)}.
      */
     public static Object[] readColumn(FieldVector vector, int rowCount) {
+        return readColumn(vector, rowCount, null);
+    }
+
+    /**
+     * As {@link #readColumn(FieldVector, int)}, decoding dictionaries as {@link #reader(FieldVector, DictionaryProvider)} does.
+     */
+    public static Object[] readColumn(FieldVector vector, int rowCount, DictionaryProvider dictionaries) {
         Object[] out = new Object[rowCount];
-        if (!readFixedWidth(vector, rowCount, out)) {
-            ArrowColumnReader reader = reader(vector);
+        if (dictionary(vector.getField(), dictionaries) != null || !readFixedWidth(vector, rowCount, out)) {
+            ArrowColumnReader reader = reader(vector, dictionaries);
             for (int row = 0; row < rowCount; row++) {
                 out[row] = reader.read(row);
             }
         }
         return out;
+    }
+
+    /** The dictionary of a dictionary-encoded field, or null. */
+    public static Dictionary dictionary(Field field, DictionaryProvider dictionaries) {
+        if (field.getDictionary() == null || dictionaries == null) {
+            return null;
+        }
+        return dictionaries.lookup(field.getDictionary().getId());
     }
 
     private static boolean readFixedWidth(FieldVector vector, int rowCount, Object[] out) {
@@ -124,7 +154,7 @@ public final class ArrowValues {
         return true;
     }
 
-    private static ArrowColumnReader rawReader(FieldVector vector) {
+    private static ArrowColumnReader rawReader(FieldVector vector, DictionaryProvider dictionaries) {
         if (vector instanceof BitVector v) {
             return row -> v.get(row) != 0;
         } else if (vector instanceof TinyIntVector v) {
@@ -168,22 +198,53 @@ public final class ArrowValues {
         } else if (vector instanceof DateMilliVector v) {
             return row -> LocalDate.ofEpochDay(Math.floorDiv(v.get(row), 86_400_000L));
         } else if (vector instanceof TimeSecVector v) {
-            return row -> LocalTime.ofSecondOfDay(v.get(row));
+            return row -> time(v.get(row) * 1_000_000_000L);
         } else if (vector instanceof TimeMilliVector v) {
-            return row -> LocalTime.ofNanoOfDay(v.get(row) * 1_000_000L);
+            return row -> time(v.get(row) * 1_000_000L);
         } else if (vector instanceof TimeMicroVector v) {
-            return row -> LocalTime.ofNanoOfDay(v.get(row) * 1_000L);
+            return row -> time(v.get(row) * 1_000L);
         } else if (vector instanceof TimeNanoVector v) {
-            return row -> LocalTime.ofNanoOfDay(v.get(row));
+            return row -> time(v.get(row));
         } else if (vector instanceof TimeStampVector v) {
             return timestampReader(v);
         } else if (vector instanceof MapVector v) {
-            return row -> mapValue(v.getObject(row));
-        } else if (vector instanceof ListVector
-            || vector instanceof LargeListVector
-            || vector instanceof FixedSizeListVector
-            || vector instanceof StructVector) {
-            return row -> plain(vector.getObject(row));
+            // Arrow maps are lists of key/value structs; checked before ListVector, which MapVector extends
+            List<FieldVector> entry = ((StructVector) v.getDataVector()).getChildrenFromFields();
+            ArrowColumnReader key = reader(entry.get(0), dictionaries);
+            ArrowColumnReader value = reader(entry.get(1), dictionaries);
+            return row -> {
+                Map<Object, Object> result = new LinkedHashMap<>();
+                for (int i = v.getElementStartIndex(row), end = v.getElementEndIndex(row); i < end; i++) {
+                    result.put(key.read(i), value.read(i));
+                }
+                return result;
+            };
+        } else if (vector instanceof ListVector v) {
+            ArrowColumnReader element = reader(v.getDataVector(), dictionaries);
+            return row -> elements(element, v.getElementStartIndex(row), v.getElementEndIndex(row));
+        } else if (vector instanceof LargeListVector v) {
+            ArrowColumnReader element = reader(v.getDataVector(), dictionaries);
+            return row -> elements(element, Math.toIntExact(v.getElementStartIndex(row)), Math.toIntExact(v.getElementEndIndex(row)));
+        } else if (vector instanceof FixedSizeListVector v) {
+            ArrowColumnReader element = reader(v.getDataVector(), dictionaries);
+            int size = v.getListSize();
+            return row -> elements(element, row * size, row * size + size);
+        } else if (vector instanceof StructVector v) {
+            // Child by child, so NULL fields stay in the map and nested values use the same readers as columns
+            List<FieldVector> children = v.getChildrenFromFields();
+            String[] names = new String[children.size()];
+            ArrowColumnReader[] readers = new ArrowColumnReader[children.size()];
+            for (int i = 0; i < names.length; i++) {
+                names[i] = children.get(i).getName();
+                readers[i] = reader(children.get(i), dictionaries);
+            }
+            return row -> {
+                Map<String, Object> result = new LinkedHashMap<>();
+                for (int i = 0; i < names.length; i++) {
+                    result.put(names[i], readers[i].read(row));
+                }
+                return result;
+            };
         } else if (vector instanceof NullVector) {
             return row -> null;
         }
@@ -200,16 +261,17 @@ public final class ArrowValues {
         return row -> OffsetDateTime.ofInstant(toInstant(v.get(row), unit), zone);
     }
 
-    // Arrow maps are lists of key/value structs
-    private static Object mapValue(Object entries) {
-        Map<Object, Object> result = new LinkedHashMap<>();
-        if (entries instanceof List<?> list) {
-            for (Object entry : list) {
-                Map<?, ?> kv = (Map<?, ?>) entry;
-                result.put(plain(kv.get(MapVector.KEY_NAME)), plain(kv.get(MapVector.VALUE_NAME)));
-            }
+    private static List<Object> elements(ArrowColumnReader element, int start, int end) {
+        List<Object> result = new ArrayList<>(end - start);
+        for (int i = start; i < end; i++) {
+            result.add(element.read(i));
         }
         return result;
+    }
+
+    // 24:00:00 is a valid SQL TIME (DuckDB, PostgreSQL) but not a LocalTime; map it to LocalTime.MAX as pgjdbc does
+    private static LocalTime time(long nanoOfDay) {
+        return nanoOfDay == 86_400_000_000_000L ? LocalTime.MAX : LocalTime.ofNanoOfDay(nanoOfDay);
     }
 
     private static Instant toInstant(long value, TimeUnit unit) {

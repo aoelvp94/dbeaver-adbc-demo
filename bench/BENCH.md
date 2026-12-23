@@ -200,3 +200,43 @@ Values are compared after normalizing the Java class, for example `java.sql.Time
 | dt | TEXT/VARCHAR | Utf8 -> VARCHAR/STRING | String | String | 0 |  |
 | flag | INTEGER/INTEGER | Int(64, true) -> BIGINT/NUMERIC | Integer | Long | 0 |  |
 | nullable_id | INTEGER/INTEGER | Int(64, true) -> BIGINT/NUMERIC | Integer | Long | 0 |  |
+
+## Type coverage
+
+`local.bench.TypesSetup` adds 47 DuckDB and 8 SQLite tables (prefix `t_`) with one type or edge case each: minimum and maximum values, NaN and infinities, empty and 100,000-character strings, dates from year 1 to 9999, nested types, and NULLs on and around the 2048-row batch boundaries. `Parity` compares all of them, plus offset/limit windows that cross batch boundaries. Results (macOS arm64, `TZ=UTC`): `results/macos-arm64/parity-types-duckdb.json` and `parity-types-sqlite.json`.
+
+These tests found plugin bugs, now fixed:
+
+- `TIME '24:00:00'` failed the whole result set. It now reads as `LocalTime.MAX` (`23:59:59.999999999`). DuckDB JDBC still throws on it.
+- DuckDB `ENUM` showed the dictionary index (`0`) instead of the value (`red`), both as a column and inside `STRUCT` or `LIST`.
+- NULL fields were missing from `STRUCT` values: `{}` instead of `{a=null, b=null}`.
+- A `MAP` inside another nested type showed as a list of key/value entries.
+
+Remaining differences on DuckDB:
+
+| type | JDBC | ADBC plugin | cause |
+|---|---|---|---|
+| UHUGEINT, maximum value | 340282366920938463463374607431768211455 | **-1 (wrong)** | exported as signed `Decimal(38,0)`, with nothing marking it unsigned |
+| TIMETZ | 13:45:30+05:30 | 13:45:30 (offset lost) | exported as `Time` without an offset |
+| BIT | false (getBoolean) | raw bytes `04f5` | exported as plain `Binary` |
+| BIGNUM | the number | raw bytes | exported as opaque `Binary` |
+| INTERVAL | 1 year 2 months 3 days 04:05:06.789 | P14M3D PT4H5M6.789S | same value, different text |
+| TIME with fractional seconds | 23:59:59 | 23:59:59.999999 | `java.sql.Time` drops the fraction |
+| DATE / TIMESTAMP `-infinity` | a year AD | a year BC | `java.sql` types lose the era; both sides show the extreme value, not "infinity" |
+
+The table editor also lists `ENUM` columns as `UTINYINT`: a schema-only lookup returns the index type but no dictionary. Query results show `VARCHAR`.
+
+Remaining differences on SQLite:
+
+- If a column's type changes in a later batch, the query fails with `Type mismatch in column 1: expected INT64 but got STRING/BINARY`. The driver fixes the column type from the first rows; the test table changes type at row 2500. JDBC reads it.
+- If the first rows already mix integers, reals, text and blobs, every value arrives as bytes, and the integer `1` as the text `1.000000e+00`.
+- Declared `BOOLEAN` columns read as `0`/`1`, and `DATETIME` columns as their stored text.
+
+Reproduce (from `bench/`, after `Setup`):
+
+```
+export TZ=UTC
+java -cp "out:$(cat cp-final.txt)" local.bench.TypesSetup data
+java --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED \
+  -cp "out:$(cat cp-final.txt)" local.bench.Parity duckdb data native t_
+```
