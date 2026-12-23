@@ -16,6 +16,8 @@
  */
 package org.jkiss.dbeaver.ext.adbc.arrow;
 
+import org.apache.arrow.memory.ArrowBuf;
+import org.apache.arrow.memory.util.MemoryUtil;
 import org.apache.arrow.vector.*;
 import org.apache.arrow.vector.complex.FixedSizeListVector;
 import org.apache.arrow.vector.complex.LargeListVector;
@@ -53,6 +55,73 @@ public final class ArrowValues {
     public static ArrowColumnReader reader(FieldVector vector) {
         ArrowColumnReader raw = rawReader(vector);
         return row -> vector.isNull(row) ? null : raw.read(row);
+    }
+
+    /**
+     * Converts the first {@code rowCount} values of one batch column to Java objects in a single pass.
+     * Fixed-width numeric columns are read straight from the data buffer after one bounds check for the
+     * whole batch, which avoids Arrow's per-value bounds and null checks and the per-cell reader call.
+     * Every other type goes through {@link #reader(FieldVector)}.
+     */
+    public static Object[] readColumn(FieldVector vector, int rowCount) {
+        Object[] out = new Object[rowCount];
+        if (!readFixedWidth(vector, rowCount, out)) {
+            ArrowColumnReader reader = reader(vector);
+            for (int row = 0; row < rowCount; row++) {
+                out[row] = reader.read(row);
+            }
+        }
+        return out;
+    }
+
+    private static boolean readFixedWidth(FieldVector vector, int rowCount, Object[] out) {
+        int width;
+        if (vector instanceof BigIntVector || vector instanceof Float8Vector) {
+            width = 8;
+        } else if (vector instanceof IntVector || vector instanceof Float4Vector) {
+            width = 4;
+        } else if (vector instanceof SmallIntVector) {
+            width = 2;
+        } else if (vector instanceof TinyIntVector) {
+            width = 1;
+        } else {
+            return false;
+        }
+        if (rowCount > vector.getValueCount()) {
+            return false;
+        }
+        ArrowBuf data = vector.getDataBuffer();
+        if (data.capacity() < (long) rowCount * width) {
+            return false;
+        }
+        long address = data.memoryAddress();
+        boolean nullable = vector.getNullCount() > 0;
+        if (vector instanceof BigIntVector) {
+            for (int row = 0; row < rowCount; row++) {
+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getLong(address + 8L * row);
+            }
+        } else if (vector instanceof Float8Vector) {
+            for (int row = 0; row < rowCount; row++) {
+                out[row] = nullable && vector.isNull(row) ? null : Double.longBitsToDouble(MemoryUtil.getLong(address + 8L * row));
+            }
+        } else if (vector instanceof IntVector) {
+            for (int row = 0; row < rowCount; row++) {
+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getInt(address + 4L * row);
+            }
+        } else if (vector instanceof Float4Vector) {
+            for (int row = 0; row < rowCount; row++) {
+                out[row] = nullable && vector.isNull(row) ? null : Float.intBitsToFloat(MemoryUtil.getInt(address + 4L * row));
+            }
+        } else if (vector instanceof SmallIntVector) {
+            for (int row = 0; row < rowCount; row++) {
+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getShort(address + 2L * row);
+            }
+        } else {
+            for (int row = 0; row < rowCount; row++) {
+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getByte(address + row);
+            }
+        }
+        return true;
     }
 
     private static ArrowColumnReader rawReader(FieldVector vector) {
