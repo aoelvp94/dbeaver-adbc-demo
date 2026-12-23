@@ -37,8 +37,8 @@ import java.util.List;
  */
 public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
-    private final DBCSession session;
-    private final DBCStatement statement;
+    private final AdbcSession session;
+    private final AdbcStatement statement;
     private final ArrowReader reader;
     private final long limit;
     private long toSkip;
@@ -50,8 +50,8 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
     private long fetched;
 
     AdbcResultSet(
-        @NotNull DBCSession session,
-        @NotNull DBCStatement statement,
+        @NotNull AdbcSession session,
+        @NotNull AdbcStatement statement,
         @NotNull ArrowReader reader,
         long offset,
         long limit
@@ -145,10 +145,12 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
     private boolean loadNextBatch() throws DBCException {
         try {
-            if (!reader.loadNextBatch()) {
+            if (!session.getDataSource().callExclusively(session.getProgressMonitor(), statement, adbc -> reader.loadNextBatch())) {
                 return false;
             }
-        } catch (IOException e) {
+        } catch (DBCException e) {
+            throw e;
+        } catch (Exception e) {
             throw new DBCException("Error reading Arrow batch", e);
         }
         vectors = root.getFieldVectors();

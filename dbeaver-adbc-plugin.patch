@@ -1487,10 +1487,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..57f8277
+index 0000000..77096a3
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,380 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1510,6 +1510,7 @@ index 0000000..57f8277
 +package org.jkiss.dbeaver.ext.adbc.model;
 +
 +import org.apache.arrow.adbc.core.AdbcConnection;
++import org.apache.arrow.adbc.core.AdbcException;
 +import org.jkiss.code.NotNull;
 +import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
@@ -1539,6 +1540,7 @@ index 0000000..57f8277
 +import java.util.concurrent.CopyOnWriteArrayList;
 +import java.util.concurrent.TimeUnit;
 +import java.util.concurrent.locks.ReentrantLock;
++import java.util.function.Predicate;
 +
 +/**
 + * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
@@ -1550,7 +1552,7 @@ index 0000000..57f8277
 +    private static final long LOCK_POLL_MS = 100;
 +
 +    /**
-+     * Native calls that start work on the shared ADBC connection.
++     * Native calls on the shared ADBC connection.
 +     */
 +    @FunctionalInterface
 +    interface ConnectionCall<T> {
@@ -1560,7 +1562,10 @@ index 0000000..57f8277
 +    private final SQLDialect dialect = new AdbcDialect();
 +    private final long id = AbstractExecutionContext.generateContextId();
 +    private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
-+    private final ReentrantLock connectionLock = new ReentrantLock();
++    // Fair, so that a long fetch, which takes it once per batch, does not starve other threads
++    private final ReentrantLock connectionLock = new ReentrantLock(true);
++    private final Object runningLock = new Object();
++    private AdbcStatement runningStatement;
 +    private final List<AdbcIsolatedContext> isolatedContexts = new CopyOnWriteArrayList<>();
 +    private AdbcNativeConnection connection;
 +    private AdbcDataSourceInfo info;
@@ -1633,23 +1638,54 @@ index 0000000..57f8277
 +    }
 +
 +    /**
-+     * Runs native calls that start a query or read metadata, one thread at a time. ADBC leaves it to the client to
-+     * serialize access to a connection, and DuckDB fails with "connection has an open result" when two threads start
-+     * work on it at once (for example, a query and the SQL editor's background metadata lookup).
++     * Runs native calls that start a query, fetch rows or read metadata, one thread at a time. ADBC leaves it to the
++     * client to serialize access to a connection, and DuckDB fails with "connection has an open result" when two threads
++     * start work on it at once (for example, a query and the SQL editor's background metadata lookup).
 +     * <p>
 +     * The lock covers only the calls themselves, never the lifetime of a result set: DBeaver reads metadata while a
-+     * result set is still open. Fetching and cancelling do not take it. Waiting ends when the monitor is cancelled.
++     * result set is still open. Waiting ends when the monitor is cancelled.
++     *
++     * @param statement statement that the calls work for, which {@link #cancelRunning} may interrupt; null for metadata
 +     */
-+    <T> T callExclusively(@NotNull DBRProgressMonitor monitor, @NotNull ConnectionCall<T> call) throws Exception {
++    <T> T callExclusively(
++        @NotNull DBRProgressMonitor monitor,
++        @Nullable AdbcStatement statement,
++        @NotNull ConnectionCall<T> call
++    ) throws Exception {
 +        while (!connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS)) {
 +            if (monitor.isCanceled()) {
 +                throw new DBCException("Cancelled while waiting for the ADBC connection");
 +            }
 +        }
 +        try {
++            setRunningStatement(statement);
++            // A cancel that came before the line above found nothing to interrupt
++            if (statement != null && monitor.isCanceled()) {
++                throw new DBCException("Cancelled while waiting for the ADBC connection");
++            }
 +            return call.run(getAdbcConnection());
 +        } finally {
++            setRunningStatement(null);
 +            connectionLock.unlock();
++        }
++    }
++
++    private void setRunningStatement(@Nullable AdbcStatement statement) {
++        synchronized (runningLock) {
++            runningStatement = statement;
++        }
++    }
++
++    /**
++     * Interrupts the native call in progress if it works for a matching statement. DuckDB interrupts whatever runs on
++     * the connection, so cancelling a statement that is waiting or idle would stop another one. Holding
++     * {@code runningLock} keeps the next call from starting before the interrupt is sent.
++     */
++    void cancelRunning(@NotNull Predicate<AdbcStatement> filter) throws AdbcException {
++        synchronized (runningLock) {
++            if (runningStatement != null && filter.test(runningStatement)) {
++                runningStatement.cancelNative();
++            }
 +        }
 +    }
 +
@@ -1787,7 +1823,7 @@ index 0000000..57f8277
 +            return cached;
 +        }
 +        try {
-+            return callExclusively(monitor, adbc -> {
++            return callExclusively(monitor, null, adbc -> {
 +                // Another thread may have read them while this one waited
 +                List<AdbcCatalog> result = catalogs;
 +                if (result == null) {
@@ -2069,10 +2105,10 @@ index 0000000..0323bd3
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
 new file mode 100644
-index 0000000..531c90e
+index 0000000..9004342
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,197 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2112,8 +2148,8 @@ index 0000000..531c90e
 + */
 +public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 +
-+    private final DBCSession session;
-+    private final DBCStatement statement;
++    private final AdbcSession session;
++    private final AdbcStatement statement;
 +    private final ArrowReader reader;
 +    private final long limit;
 +    private long toSkip;
@@ -2125,8 +2161,8 @@ index 0000000..531c90e
 +    private long fetched;
 +
 +    AdbcResultSet(
-+        @NotNull DBCSession session,
-+        @NotNull DBCStatement statement,
++        @NotNull AdbcSession session,
++        @NotNull AdbcStatement statement,
 +        @NotNull ArrowReader reader,
 +        long offset,
 +        long limit
@@ -2220,10 +2256,12 @@ index 0000000..531c90e
 +
 +    private boolean loadNextBatch() throws DBCException {
 +        try {
-+            if (!reader.loadNextBatch()) {
++            if (!session.getDataSource().callExclusively(session.getProgressMonitor(), statement, adbc -> reader.loadNextBatch())) {
 +                return false;
 +            }
-+        } catch (IOException e) {
++        } catch (DBCException e) {
++            throw e;
++        } catch (Exception e) {
 +            throw new DBCException("Error reading Arrow batch", e);
 +        }
 +        vectors = root.getFieldVectors();
@@ -2377,7 +2415,7 @@ index 0000000..3cf14dc
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
 new file mode 100644
-index 0000000..149a17d
+index 0000000..615a19c
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
 @@ -0,0 +1,74 @@
@@ -2449,7 +2487,7 @@ index 0000000..149a17d
 +    @Override
 +    public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBCException {
 +        try {
-+            dataSource.getAdbcConnection().cancel();
++            dataSource.cancelRunning(running -> running.getSession() == this);
 +        } catch (Exception e) {
 +            throw new DBCException("Error cancelling ADBC operation", e);
 +        }
@@ -2457,10 +2495,10 @@ index 0000000..149a17d
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..33fb47e
+index 0000000..21528f6
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,147 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2520,7 +2558,7 @@ index 0000000..33fb47e
 +    @Override
 +    public boolean executeStatement() throws DBCException {
 +        try {
-+            return getSession().getDataSource().callExclusively(getSession().getProgressMonitor(), adbc -> {
++            return getSession().getDataSource().callExclusively(getSession().getProgressMonitor(), this, adbc -> {
 +                statement = adbc.createStatement();
 +                statement.setSqlQuery(query);
 +                queryResult = statement.executeQuery();
@@ -2575,12 +2613,17 @@ index 0000000..33fb47e
 +
 +    @Override
 +    public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBException {
-+        if (statement != null) {
-+            try {
-+                statement.cancel();
-+            } catch (AdbcException e) {
-+                throw new DBCException("Error cancelling ADBC statement", e);
-+            }
++        try {
++            getSession().getDataSource().cancelRunning(running -> running == this);
++        } catch (AdbcException e) {
++            throw new DBCException("Error cancelling ADBC statement", e);
++        }
++    }
++
++    void cancelNative() throws AdbcException {
++        org.apache.arrow.adbc.core.AdbcStatement current = statement;
++        if (current != null) {
++            current.cancel();
 +        }
 +    }
 +
@@ -2605,7 +2648,7 @@ index 0000000..33fb47e
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
 new file mode 100644
-index 0000000..ac8115a
+index 0000000..175478e
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
 @@ -0,0 +1,152 @@
@@ -2712,7 +2755,7 @@ index 0000000..ac8115a
 +            return cached;
 +        }
 +        try {
-+            return getDataSource().callExclusively(monitor, adbc -> {
++            return getDataSource().callExclusively(monitor, null, adbc -> {
 +                // Another thread may have read them while this one waited
 +                List<AdbcTableColumn> result = columns;
 +                if (result == null) {
