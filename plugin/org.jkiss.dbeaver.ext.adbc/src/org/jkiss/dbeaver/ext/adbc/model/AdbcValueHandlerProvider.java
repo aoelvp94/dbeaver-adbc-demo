@@ -16,6 +16,7 @@
  */
 package org.jkiss.dbeaver.ext.adbc.model;
 
+import org.jkiss.dbeaver.model.DBPDataKind;
 import org.jkiss.dbeaver.model.DBPDataSource;
 import org.jkiss.dbeaver.model.data.DBDFormatSettings;
 import org.jkiss.dbeaver.model.data.DBDValueHandler;
@@ -27,6 +28,6 @@ public class AdbcValueHandlerProvider implements DBDValueHandlerProvider {
 
     @Override
     public DBDValueHandler getValueHandler(DBPDataSource dataSource, DBDFormatSettings preferences, DBSTypedObject typedObject) {
-        return DefaultValueHandler.INSTANCE;
+        return typedObject.getDataKind() == DBPDataKind.BINARY ? AdbcContentValueHandler.INSTANCE : DefaultValueHandler.INSTANCE;
     }
 }
