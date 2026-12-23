@@ -5,6 +5,7 @@ import org.jkiss.dbeaver.ext.adbc.model.AdbcDataSource;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
 import org.jkiss.dbeaver.model.connection.DBPDriver;
+import org.jkiss.dbeaver.model.preferences.DBPPreferenceStore;
 import org.jkiss.dbeaver.model.qm.QMExecutionHandler;
 import org.jkiss.dbeaver.model.qm.QMUtils;
 import org.jkiss.dbeaver.model.runtime.VoidProgressMonitor;
@@ -38,17 +39,25 @@ public final class DBeaverHarness {
     };
 
     public static AdbcDataSource open(Map<String, String> driverParams, String database) throws Exception {
+        return open(driverParams, database, false);
+    }
+
+    /** @param embedded what the driver's "embedded" flag says; plugin.xml sets it for DuckDB and SQLite, not for custom drivers */
+    public static AdbcDataSource open(Map<String, String> driverParams, String database, boolean embedded) throws Exception {
         DBPConnectionConfiguration cfg = new DBPConnectionConfiguration();
         cfg.setDatabaseName(database);
         DBPDriver driver = (DBPDriver) Proxy.newProxyInstance(DBeaverHarness.class.getClassLoader(), new Class[]{DBPDriver.class},
             (p, m, a) -> switch (m.getName()) {
                 case "getDriverParameter" -> driverParams.get((String) a[0]);
                 case "getName", "getId" -> "adbc-harness";
+                case "isEmbedded" -> embedded;
                 default -> defaultValue(m.getReturnType());
             });
+        DBPPreferenceStore preferences = noop(DBPPreferenceStore.class, Map.of());
         DBPDataSourceContainer container = (DBPDataSourceContainer) Proxy.newProxyInstance(DBeaverHarness.class.getClassLoader(), new Class[]{DBPDataSourceContainer.class},
             (p, m, a) -> switch (m.getName()) {
                 case "getDriver" -> driver;
+                case "getPreferenceStore" -> preferences;
                 case "getActualConnectionConfiguration", "getConnectionConfiguration" -> cfg;
                 case "getName", "getId" -> "adbc-harness";
                 case "hashCode" -> System.identityHashCode(p);

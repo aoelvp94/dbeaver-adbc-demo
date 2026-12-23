@@ -24,22 +24,25 @@ import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 
 public class AdbcSession extends AbstractSession {
 
+    private final DBCExecutionContext context;
     private final AdbcDataSource dataSource;
 
     public AdbcSession(
         @NotNull DBRProgressMonitor monitor,
         @NotNull DBCExecutionPurpose purpose,
         @NotNull String taskTitle,
+        @NotNull DBCExecutionContext context,
         @NotNull AdbcDataSource dataSource
     ) {
         super(monitor, purpose, taskTitle);
+        this.context = context;
         this.dataSource = dataSource;
     }
 
     @NotNull
     @Override
     public DBCExecutionContext getExecutionContext() {
-        return dataSource;
+        return context;
     }
 
     @NotNull

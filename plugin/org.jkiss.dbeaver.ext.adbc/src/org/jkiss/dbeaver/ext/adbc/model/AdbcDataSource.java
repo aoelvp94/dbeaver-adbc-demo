@@ -43,12 +43,13 @@ import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.utils.CommonUtils;
 
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
- * A single ADBC connection serves as the only execution context.
+ * It is its own default execution context. All contexts, including isolated ones, share a single ADBC connection.
  */
 public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 
@@ -67,6 +68,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private final long id = AbstractExecutionContext.generateContextId();
     private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
     private final ReentrantLock connectionLock = new ReentrantLock();
+    private final List<AdbcIsolatedContext> isolatedContexts = new CopyOnWriteArrayList<>();
     private AdbcNativeConnection connection;
     private AdbcDataSourceInfo info;
     private volatile List<AdbcCatalog> catalogs;
@@ -179,7 +181,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     @NotNull
     @Override
     public DBCExecutionContext[] getAllContexts() {
-        return new DBCExecutionContext[]{this};
+        List<DBCExecutionContext> contexts = new ArrayList<>();
+        contexts.add(this);
+        contexts.addAll(isolatedContexts);
+        return contexts.toArray(new DBCExecutionContext[0]);
     }
 
     @Override
@@ -207,7 +212,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     @NotNull
     @Override
     public DBCSession openSession(@NotNull DBRProgressMonitor monitor, @NotNull DBCExecutionPurpose purpose, @NotNull String task) {
-        return new AdbcSession(monitor, purpose, task, this);
+        return new AdbcSession(monitor, purpose, task, this, this);
     }
 
     @Override
@@ -221,7 +226,17 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         @NotNull String purpose,
         @Nullable DBCExecutionContext initFrom
     ) {
-        return this;
+        AdbcIsolatedContext context = new AdbcIsolatedContext(this, purpose);
+        isolatedContexts.add(context);
+        return context;
+    }
+
+    boolean hasIsolatedContext(@NotNull AdbcIsolatedContext context) {
+        return isolatedContexts.contains(context);
+    }
+
+    boolean removeIsolatedContext(@NotNull AdbcIsolatedContext context) {
+        return isolatedContexts.remove(context);
     }
 
     @Override
@@ -236,6 +251,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     @Override
     public void close() {
+        isolatedContexts.forEach(AdbcIsolatedContext::close);
         if (connection != null) {
             try {
                 connection.close();

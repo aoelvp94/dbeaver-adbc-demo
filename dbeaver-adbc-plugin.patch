@@ -1487,10 +1487,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..f1692f1
+index 0000000..57f8277
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,344 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1536,12 +1536,13 @@ index 0000000..f1692f1
 +import org.jkiss.utils.CommonUtils;
 +
 +import java.util.*;
++import java.util.concurrent.CopyOnWriteArrayList;
 +import java.util.concurrent.TimeUnit;
 +import java.util.concurrent.locks.ReentrantLock;
 +
 +/**
 + * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
-+ * A single ADBC connection serves as the only execution context.
++ * It is its own default execution context. All contexts, including isolated ones, share a single ADBC connection.
 + */
 +public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 +
@@ -1560,6 +1561,7 @@ index 0000000..f1692f1
 +    private final long id = AbstractExecutionContext.generateContextId();
 +    private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
 +    private final ReentrantLock connectionLock = new ReentrantLock();
++    private final List<AdbcIsolatedContext> isolatedContexts = new CopyOnWriteArrayList<>();
 +    private AdbcNativeConnection connection;
 +    private AdbcDataSourceInfo info;
 +    private volatile List<AdbcCatalog> catalogs;
@@ -1672,7 +1674,10 @@ index 0000000..f1692f1
 +    @NotNull
 +    @Override
 +    public DBCExecutionContext[] getAllContexts() {
-+        return new DBCExecutionContext[]{this};
++        List<DBCExecutionContext> contexts = new ArrayList<>();
++        contexts.add(this);
++        contexts.addAll(isolatedContexts);
++        return contexts.toArray(new DBCExecutionContext[0]);
 +    }
 +
 +    @Override
@@ -1700,7 +1705,7 @@ index 0000000..f1692f1
 +    @NotNull
 +    @Override
 +    public DBCSession openSession(@NotNull DBRProgressMonitor monitor, @NotNull DBCExecutionPurpose purpose, @NotNull String task) {
-+        return new AdbcSession(monitor, purpose, task, this);
++        return new AdbcSession(monitor, purpose, task, this, this);
 +    }
 +
 +    @Override
@@ -1714,7 +1719,17 @@ index 0000000..f1692f1
 +        @NotNull String purpose,
 +        @Nullable DBCExecutionContext initFrom
 +    ) {
-+        return this;
++        AdbcIsolatedContext context = new AdbcIsolatedContext(this, purpose);
++        isolatedContexts.add(context);
++        return context;
++    }
++
++    boolean hasIsolatedContext(@NotNull AdbcIsolatedContext context) {
++        return isolatedContexts.contains(context);
++    }
++
++    boolean removeIsolatedContext(@NotNull AdbcIsolatedContext context) {
++        return isolatedContexts.remove(context);
 +    }
 +
 +    @Override
@@ -1729,6 +1744,7 @@ index 0000000..f1692f1
 +
 +    @Override
 +    public void close() {
++        isolatedContexts.forEach(AdbcIsolatedContext::close);
 +        if (connection != null) {
 +            try {
 +                connection.close();
@@ -1981,6 +1997,74 @@ index 0000000..dc0e5d4
 +    @Override
 +    public String getDialectName() {
 +        return "ADBC";
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcIsolatedContext.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcIsolatedContext.java
+new file mode 100644
+index 0000000..0323bd3
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcIsolatedContext.java
+@@ -0,0 +1,62 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.dbeaver.model.exec.DBCExecutionPurpose;
++import org.jkiss.dbeaver.model.exec.DBCInvalidatePhase;
++import org.jkiss.dbeaver.model.exec.DBCSession;
++import org.jkiss.dbeaver.model.impl.AbstractExecutionContext;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++
++/**
++ * Context that DBeaver opens for one job (an export, a SQL editor) and closes when the job is done.
++ * It runs on the data source's ADBC connection, because temporary tables, uncommitted changes and SQLite in-memory
++ * databases are not visible from a second one. Closing it leaves that connection open.
++ */
++public class AdbcIsolatedContext extends AbstractExecutionContext<AdbcDataSource, AdbcDataSource> {
++
++    AdbcIsolatedContext(@NotNull AdbcDataSource dataSource, @NotNull String purpose) {
++        super(dataSource, purpose);
++    }
++
++    @Override
++    public boolean isConnected() {
++        return dataSource.isConnected() && dataSource.hasIsolatedContext(this);
++    }
++
++    @NotNull
++    @Override
++    public DBCSession openSession(@NotNull DBRProgressMonitor monitor, @NotNull DBCExecutionPurpose purpose, @NotNull String task) {
++        return new AdbcSession(monitor, purpose, task, this, dataSource);
++    }
++
++    @Override
++    public void checkContextAlive(DBRProgressMonitor monitor) {
++    }
++
++    @Override
++    public void invalidateContext(@NotNull DBRProgressMonitor monitor, @NotNull DBCInvalidatePhase phase) {
++    }
++
++    @Override
++    public void close() {
++        if (dataSource.removeIsolatedContext(this)) {
++            closeContext();
++        }
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
@@ -2293,10 +2377,10 @@ index 0000000..3cf14dc
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
 new file mode 100644
-index 0000000..9e612bd
+index 0000000..149a17d
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,74 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2323,22 +2407,25 @@ index 0000000..9e612bd
 +
 +public class AdbcSession extends AbstractSession {
 +
++    private final DBCExecutionContext context;
 +    private final AdbcDataSource dataSource;
 +
 +    public AdbcSession(
 +        @NotNull DBRProgressMonitor monitor,
 +        @NotNull DBCExecutionPurpose purpose,
 +        @NotNull String taskTitle,
++        @NotNull DBCExecutionContext context,
 +        @NotNull AdbcDataSource dataSource
 +    ) {
 +        super(monitor, purpose, taskTitle);
++        this.context = context;
 +        this.dataSource = dataSource;
 +    }
 +
 +    @NotNull
 +    @Override
 +    public DBCExecutionContext getExecutionContext() {
-+        return dataSource;
++        return context;
 +    }
 +
 +    @NotNull
