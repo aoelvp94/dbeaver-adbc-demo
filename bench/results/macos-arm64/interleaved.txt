@@ -1,0 +1,28 @@
+# Interleaved comparison, macOS arm64 (Apple M4), 2026-12-23, after batch-wise column conversion
+# java local.bench.Interleaved <engine> <shape> <rounds>; rounds 15 (wide_1m: 7); load average before/after shown
+start { 17.48 24.03 20.42 }
+duckdb  narrow_1m jdbc     min=  59.5 p25=  66.8 med=  84.0
+duckdb  narrow_1m percell  min=  74.5 p25=  77.4 med= 134.8
+duckdb  narrow_1m colwise  min=  48.5 p25=  58.7 med=  76.7
+duckdb  narrow_1m dbeaver  min=  59.2 p25=  71.2 med=  86.5
+duckdb  wide_100k jdbc     min= 157.1 p25= 159.3 med= 163.2
+duckdb  wide_100k percell  min=  30.9 p25=  32.7 med=  34.5
+duckdb  wide_100k colwise  min=  24.3 p25=  30.9 med=  33.0
+duckdb  wide_100k dbeaver  min=  24.4 p25=  30.8 med=  33.5
+duckdb  wide_1m   jdbc     min=1560.5 p25=1587.5 med=1992.9
+duckdb  wide_1m   percell  min= 318.2 p25= 348.2 med= 459.9
+duckdb  wide_1m   colwise  min= 308.1 p25= 316.9 med= 361.6
+duckdb  wide_1m   dbeaver  min= 304.1 p25= 316.1 med= 446.3
+sqlite  narrow_1m jdbc     min= 415.0 p25= 421.2 med= 463.9
+sqlite  narrow_1m percell  min= 245.2 p25= 281.1 med= 353.3
+sqlite  narrow_1m colwise  min= 213.6 p25= 257.0 med= 312.3
+sqlite  narrow_1m dbeaver  min= 231.2 p25= 253.2 med= 322.7
+sqlite  wide_100k jdbc     min= 302.5 p25= 313.5 med= 408.0
+sqlite  wide_100k percell  min=  96.1 p25= 103.6 med= 140.0
+sqlite  wide_100k colwise  min=  90.4 p25= 101.3 med= 160.8
+sqlite  wide_100k dbeaver  min=  92.6 p25= 108.9 med= 130.5
+sqlite  wide_1m   jdbc     min=2584.9 p25=2716.5 med=3044.2
+sqlite  wide_1m   percell  min=1002.8 p25=1035.3 med=1197.4
+sqlite  wide_1m   colwise  min= 979.9 p25=1041.8 med=1284.5
+sqlite  wide_1m   dbeaver  min=1005.8 p25=1020.8 med=1051.3
+end { 10.43 17.92 18.53 }

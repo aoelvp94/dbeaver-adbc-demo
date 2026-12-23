@@ -41,7 +41,7 @@ Rows are streamed and not retained, so heap and RSS show streaming cost, not a g
 
 - On wide, mixed-type results, the plugin path (c') beats JDBC by 3.3x to 3.7x on DuckDB and 2.3x to 2.4x on SQLite. At 1M wide rows that is 997 → 300 ms on DuckDB and 2178 → 943 ms on SQLite.
 - Raw Arrow (b) is 3x (narrow) to 12x (wide) faster than JDBC on DuckDB and keeps RSS at about 350 MB instead of 1.5 GB. This is the ceiling for anything that doesn't need Java objects per cell: data export, Arrow/Parquet transfer, aggregation panels.
-- The exception is DuckDB `narrow_1m`: JDBC takes 51 ms and the plugin takes 96 ms. DuckDB's JDBC 2.x already fetches vectorized chunks, and for 4 primitive columns, boxing every cell in the per-cell reader lambdas costs more than JDBC's getters. Typed, column-at-a-time accessors (no boxing into `Object` until the grid asks) would remove that gap.
+- The exception is DuckDB `narrow_1m`: JDBC takes 51 ms and the plugin takes 96 ms. DuckDB's JDBC 2.x already fetches vectorized chunks, and for 4 primitive columns, boxing every cell in the per-cell reader lambdas costs more than JDBC's getters. Typed, column-at-a-time accessors (no boxing into `Object` until the grid asks) would remove that gap. The plugin now converts each batch column in one pass; see [Batch-wise column conversion](#batch-wise-column-conversion).
 - The grid wrapper adds almost nothing: (c') vs (c) is -1% to +17%, and at most +14 ms on the 1M narrow case.
 - Heap peaks in the 1M modes are inflated by `-Xms2g` (the young gen fills before GC). Compare RSS rather than heap.
 
@@ -74,6 +74,36 @@ What carries over from Linux:
 - Raw Arrow (b) is the most stable mode and is as fast as or faster than on Linux: 80 ms for DuckDB `wide_1m` (Linux 85 ms) and 9 ms for `wide_100k` (Linux 16 ms). It stays at about 160–260 MB RSS where JDBC uses 480–850 MB.
 - JDBC on 1M wide rows is much slower here (DuckDB 2306 vs 997 ms, SQLite 3515 vs 2178 ms), as are the per-cell ADBC modes. Both allocate a Java object per cell, so they are the modes most exposed to the background load and memory pressure; this run cannot separate that from platform differences.
 - RSS is not directly comparable across the two platforms (different allocators and measurement sources). Within this run, ADBC Arrow batches use 2x–4x less peak memory than JDBC on every shape.
+
+## Batch-wise column conversion
+
+The Linux and macOS tables above were measured with the original per-cell reader, where `AdbcResultSet.getAttributeValue()` called one reader lambda per cell. Each call checked for null, then Arrow's `get()` checked again and bounds-checked the buffer read.
+
+`AdbcResultSet` now converts a column of the current batch the first time one of its values is read (`ArrowValues.readColumn`). BIGINT, INTEGER, SMALLINT, TINYINT, DOUBLE and FLOAT columns are read straight from the Arrow data buffer after one capacity check per batch. Nulls come from the validity bitmap, and only when the vector has any. Other types use the existing readers. DuckDB returns 2048-row batches, so at most one batch of converted values is held at a time. Type parity (`Parity`) is identical to the per-cell reader on both engines.
+
+The machine was busier than in the macOS run above, and a separate-JVM run of `run_bench.sh` during this change was unusable: unchanged JDBC times moved by up to 4x. So old and new were compared with `local.bench.Interleaved`, which runs every mode in the same JVM in a rotating order each round, so all modes see the same load. The 1-minute load average was about 10–24. Rounds: 15 (`wide_1m`: 7) after 3 unmeasured warmup rounds. Raw output: `results/macos-arm64/interleaved.txt`.
+
+25th percentile per mode (ms; min in brackets). "Per-cell" is the old reader approach (Bench mode c); "plugin" is the new `AdbcResultSet` path through `DBDValueHandler.fetchValueObject()` (mode c'):
+
+| engine | shape | JDBC | per-cell (old) | plugin (new) |
+|---|---|---|---|---|
+| duckdb | narrow_1m | 66.8 (59.5) | 77.4 (74.5) | 71.2 (59.2) |
+| duckdb | wide_100k | 159.3 (157.1) | 32.7 (30.9) | 30.8 (24.4) |
+| duckdb | wide_1m | 1587.5 (1560.5) | 348.2 (318.2) | 316.1 (304.1) |
+| sqlite | narrow_1m | 421.2 (415.0) | 281.1 (245.2) | 253.2 (231.2) |
+| sqlite | wide_100k | 313.5 (302.5) | 103.6 (96.1) | 108.9 (92.6) |
+| sqlite | wide_1m | 2716.5 (2584.9) | 1035.3 (1002.8) | 1020.8 (1005.8) |
+
+- DuckDB `narrow_1m`: the plugin path is now level with JDBC (59.2 vs 59.5 ms best case, 71 vs 67 ms p25; medians 86.5 vs 84.0 ms). Before, it was 0.53x (Linux) and 0.64x (macOS).
+- Numeric-heavy shapes gain about 5–10% (DuckDB `wide_1m` 348 → 316 ms, SQLite `narrow_1m` 281 → 253 ms). Wide results are dominated by strings, decimals and timestamps, which still use the per-cell readers, so they do not change beyond noise.
+- These are relative numbers from a loaded machine. The full tables above have not been re-run with the new reader, on Linux or macOS.
+
+Reproduce (from `bench/`, after `build.sh`):
+
+```
+java -Xms2g -Xmx2g --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED \
+  -cp "out:$(cat cp-final.txt)" local.bench.Interleaved duckdb narrow_1m 15
+```
 
 ## Reproduce
 
@@ -170,3 +200,43 @@ Values are compared after normalizing the Java class, for example `java.sql.Time
 | dt | TEXT/VARCHAR | Utf8 -> VARCHAR/STRING | String | String | 0 |  |
 | flag | INTEGER/INTEGER | Int(64, true) -> BIGINT/NUMERIC | Integer | Long | 0 |  |
 | nullable_id | INTEGER/INTEGER | Int(64, true) -> BIGINT/NUMERIC | Integer | Long | 0 |  |
+
+## Type coverage
+
+`local.bench.TypesSetup` adds 47 DuckDB and 8 SQLite tables (prefix `t_`) with one type or edge case each: minimum and maximum values, NaN and infinities, empty and 100,000-character strings, dates from year 1 to 9999, nested types, and NULLs on and around the 2048-row batch boundaries. `Parity` compares all of them, plus offset/limit windows that cross batch boundaries. Results (macOS arm64, `TZ=UTC`): `results/macos-arm64/parity-types-duckdb.json` and `parity-types-sqlite.json`.
+
+These tests found plugin bugs, now fixed:
+
+- `TIME '24:00:00'` failed the whole result set. It now reads as `LocalTime.MAX` (`23:59:59.999999999`). DuckDB JDBC still throws on it.
+- DuckDB `ENUM` showed the dictionary index (`0`) instead of the value (`red`), both as a column and inside `STRUCT` or `LIST`.
+- NULL fields were missing from `STRUCT` values: `{}` instead of `{a=null, b=null}`.
+- A `MAP` inside another nested type showed as a list of key/value entries.
+
+Remaining differences on DuckDB:
+
+| type | JDBC | ADBC plugin | cause |
+|---|---|---|---|
+| UHUGEINT, maximum value | 340282366920938463463374607431768211455 | **-1 (wrong)** | exported as signed `Decimal(38,0)`, with nothing marking it unsigned |
+| TIMETZ | 13:45:30+05:30 | 13:45:30 (offset lost) | exported as `Time` without an offset |
+| BIT | false (getBoolean) | raw bytes `04f5` | exported as plain `Binary` |
+| BIGNUM | the number | raw bytes | exported as opaque `Binary` |
+| INTERVAL | 1 year 2 months 3 days 04:05:06.789 | P14M3D PT4H5M6.789S | same value, different text |
+| TIME with fractional seconds | 23:59:59 | 23:59:59.999999 | `java.sql.Time` drops the fraction |
+| DATE / TIMESTAMP `-infinity` | a year AD | a year BC | `java.sql` types lose the era; both sides show the extreme value, not "infinity" |
+
+The table editor also lists `ENUM` columns as `UTINYINT`: a schema-only lookup returns the index type but no dictionary. Query results show `VARCHAR`.
+
+Remaining differences on SQLite:
+
+- If a column's type changes in a later batch, the query fails with `Type mismatch in column 1: expected INT64 but got STRING/BINARY`. The driver fixes the column type from the first rows; the test table changes type at row 2500. JDBC reads it.
+- If the first rows already mix integers, reals, text and blobs, every value arrives as bytes, and the integer `1` as the text `1.000000e+00`.
+- Declared `BOOLEAN` columns read as `0`/`1`, and `DATETIME` columns as their stored text.
+
+Reproduce (from `bench/`, after `Setup`):
+
+```
+export TZ=UTC
+java -cp "out:$(cat cp-final.txt)" local.bench.TypesSetup data
+java --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED \
+  -cp "out:$(cat cp-final.txt)" local.bench.Parity duckdb data native t_
+```

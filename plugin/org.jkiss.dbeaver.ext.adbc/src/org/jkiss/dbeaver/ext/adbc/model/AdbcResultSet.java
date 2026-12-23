@@ -18,13 +18,13 @@ package org.jkiss.dbeaver.ext.adbc.model;
 
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.dictionary.Dictionary;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.model.data.DBDValueMeta;
 import org.jkiss.dbeaver.model.exec.*;
-import org.jkiss.dbeaver.ext.adbc.arrow.ArrowColumnReader;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
 
 import java.io.IOException;
@@ -32,7 +32,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Forward-only result set over an Arrow stream: batches are loaded on demand and values are read column-wise.
+ * Forward-only result set over an Arrow stream: batches are loaded on demand, and each column of the current
+ * batch is converted to Java objects in one pass the first time a value of that column is read.
  */
 public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
@@ -42,7 +43,8 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
     private final long limit;
     private long toSkip;
     private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
-    private ArrowColumnReader[] columns;
+    private List<FieldVector> vectors;
+    private Object[][] columns;
     private VectorSchemaRoot root;
     private int batchRow = -1;
     private long fetched;
@@ -66,7 +68,8 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         }
         int index = 0;
         for (Field field : root.getSchema().getFields()) {
-            attributes.add(new AdbcAttributeMeta(field, index++));
+            Dictionary dictionary = ArrowValues.dictionary(field, reader);
+            attributes.add(new AdbcAttributeMeta(field, dictionary == null ? field : dictionary.getVector().getField(), index++));
         }
     }
 
@@ -88,7 +91,11 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         if (columns == null || index < 0 || index >= columns.length) {
             throw new DBCException("Column index " + index + " out of bounds");
         }
-        return columns[index].read(batchRow);
+        Object[] values = columns[index];
+        if (values == null) {
+            values = columns[index] = ArrowValues.readColumn(vectors.get(index), root.getRowCount(), reader);
+        }
+        return values[batchRow];
     }
 
     @Nullable
@@ -144,11 +151,8 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         } catch (IOException e) {
             throw new DBCException("Error reading Arrow batch", e);
         }
-        List<FieldVector> vectors = root.getFieldVectors();
-        columns = new ArrowColumnReader[vectors.size()];
-        for (int i = 0; i < columns.length; i++) {
-            columns[i] = ArrowValues.reader(vectors.get(i));
-        }
+        vectors = root.getFieldVectors();
+        columns = new Object[vectors.size()][];
         batchRow = -1;
         return true;
     }
