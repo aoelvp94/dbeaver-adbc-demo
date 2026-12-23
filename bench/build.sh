@@ -15,7 +15,7 @@ JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}"
 
 # DBeaver model classes the plugin and harness link against, plus the plugin itself
 dbeaver_cp=""
-for b in org.jkiss.dbeaver.ext.adbc org.jkiss.dbeaver.model org.jkiss.utils \
+for b in org.jkiss.dbeaver.ext.adbc org.jkiss.dbeaver.model org.jkiss.dbeaver.data.transfer org.jkiss.utils \
          org.eclipse.equinox.common org.eclipse.equinox.app org.eclipse.core.runtime org.eclipse.osgi com.google.gson; do
   jar=$(ls "$PLUGINS"/${b}_*.jar 2>/dev/null | sort | tail -n1)
   [ -n "$jar" ] || { echo "missing ${b}_*.jar in $PLUGINS" >&2; exit 1; }
