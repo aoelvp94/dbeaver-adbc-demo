@@ -18,6 +18,7 @@ package org.jkiss.dbeaver.ext.adbc.model;
 
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.dictionary.Dictionary;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
@@ -67,7 +68,8 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         }
         int index = 0;
         for (Field field : root.getSchema().getFields()) {
-            attributes.add(new AdbcAttributeMeta(field, index++));
+            Dictionary dictionary = ArrowValues.dictionary(field, reader);
+            attributes.add(new AdbcAttributeMeta(field, dictionary == null ? field : dictionary.getVector().getField(), index++));
         }
     }
 
@@ -91,7 +93,7 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         }
         Object[] values = columns[index];
         if (values == null) {
-            values = columns[index] = ArrowValues.readColumn(vectors.get(index), root.getRowCount());
+            values = columns[index] = ArrowValues.readColumn(vectors.get(index), root.getRowCount(), reader);
         }
         return values[batchRow];
     }

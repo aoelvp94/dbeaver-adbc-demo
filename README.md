@@ -113,11 +113,16 @@ On DuckDB, numeric, decimal, string, binary, boolean, date, timestamp and nested
 
 On SQLite, integer columns are JDBC `Integer` vs ADBC `Long` (SQLite has no distinct integer widths); values compared equal.
 
+A wider set of 55 single-type and edge-case tables is covered in [Type coverage](bench/BENCH.md#type-coverage).
+
 ## Known gaps
 
 - No `.ui` connection wizard page; connections are opened with a connection string or driver properties.
 - No `DBSDataContainer`, so some data-editor actions that go through that interface are missing.
 - A single shared native connection is reused rather than a pool per session.
+- DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
+- The table editor lists DuckDB `ENUM` columns as `UTINYINT`; query results show the values as `VARCHAR`.
+- A SQLite query fails if a column changes type after the first batch of rows, because the ADBC driver fixes column types from the first rows.
 
 An earlier version of this list said the table editor column list was empty. It is not: the editor loads every column (`screenshots/table-editor.png` reports "11 items" for the 11 columns of `wide_100k`), but under Xvfb the rows were not painted. On a native macOS build the editor shows names, types and positions (`screenshots/table-editor-macos.png`).
 

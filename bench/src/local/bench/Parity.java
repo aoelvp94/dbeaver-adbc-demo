@@ -11,7 +11,9 @@ import java.time.temporal.TemporalAccessor;
 import java.util.*;
 
 /**
- * Usage: Parity engine dataDir nativeDir. Compares the JDBC value (as DBeaver's JDBC handlers read it) with the ADBC plugin value per column.
+ * Usage: Parity engine dataDir nativeDir [tablePrefix]. Compares the JDBC value (as DBeaver's JDBC handlers read it) with the
+ * ADBC plugin value per column. Without a prefix it checks parity and wide_100k; with one (e.g. t_, from TypesSetup) it checks
+ * every table whose name starts with it, plus paging windows on t_nulls. A table that fails is reported with its error.
  */
 public class Parity {
 
@@ -21,10 +23,26 @@ public class Parity {
         StringBuilder out = new StringBuilder();
         out.append("{\"engine\":\"").append(e.name()).append("\",\"navigator\":").append(navigator(ds)).append(",\"tables\":[");
         boolean first = true;
-        for (String table : List.of("parity", "wide_100k")) {
+        List<String> tables = args.length > 3 ? tables(ds, args[3]) : List.of("parity", "wide_100k");
+        List<String[]> checks = new ArrayList<>();
+        for (String table : tables) checks.add(new String[]{table, "0", "0"});
+        if (tables.contains("t_nulls")) {
+            // Grid-style paging: windows that start and end on either side of 1024/2048-row batch boundaries
+            for (String[] w : List.of(new String[]{"2040", "20"}, new String[]{"1020", "8"}, new String[]{"4090", "200"}, new String[]{"0", "1"})) {
+                checks.add(new String[]{"t_nulls", w[0], w[1]});
+            }
+        }
+        for (String[] check : checks) {
             if (!first) out.append(',');
             first = false;
-            out.append(compare(e, ds, table));
+            try {
+                out.append(compare(e, ds, check[0], Long.parseLong(check[1]), Long.parseLong(check[2])));
+            } catch (Throwable t) {
+                Throwable root = t;
+                while (root.getCause() != null) root = root.getCause();
+                out.append("{\"table\":").append(q(label(check[0], Long.parseLong(check[1]), Long.parseLong(check[2]))))
+                    .append(",\"error\":").append(q(root.getClass().getSimpleName() + ": " + String.valueOf(root.getMessage()).lines().findFirst().orElse(""))).append('}');
+            }
         }
         out.append("]}");
         ds.close();
@@ -47,14 +65,32 @@ public class Parity {
         return "[" + String.join(",", items) + "]";
     }
 
-    static String compare(Engines e, AdbcDataSource ds, String table) throws Exception {
+    static List<String> tables(AdbcDataSource ds, String prefix) throws Exception {
+        List<String> names = new ArrayList<>();
+        for (AdbcCatalog c : ds.getCatalogs(DBeaverHarness.MONITOR)) {
+            for (AdbcSchema s : c.getSchemas(DBeaverHarness.MONITOR)) {
+                for (AdbcTable t : s.getTables(DBeaverHarness.MONITOR)) {
+                    if (t.getName().startsWith(prefix)) names.add(t.getName());
+                }
+            }
+        }
+        Collections.sort(names);
+        return names;
+    }
+
+    static String label(String table, long offset, long limit) {
+        return limit > 0 ? table + " offset " + offset + " limit " + limit : table;
+    }
+
+    static String compare(Engines e, AdbcDataSource ds, String table, long offset, long limit) throws Exception {
         String sql = "SELECT * FROM " + table + " ORDER BY 1";
+        String jdbcSql = limit > 0 ? sql + " LIMIT " + limit + " OFFSET " + offset : sql;
         List<Object[]> jdbcRows = new ArrayList<>();
         List<String> jdbcTypes = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        try (Connection c = DriverManager.getConnection(e.jdbcUrl()); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+        try (Connection c = DriverManager.getConnection(e.jdbcUrl()); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(jdbcSql)) {
             ResultSetMetaData md = rs.getMetaData();
-            JdbcFetch.Getter[] g = JdbcFetch.getters(md);
+            JdbcFetch.Getter[] g = getters(md);
             for (int i = 1; i <= md.getColumnCount(); i++) {
                 names.add(md.getColumnLabel(i));
                 jdbcTypes.add(md.getColumnTypeName(i) + "/" + JDBCType.valueOf(md.getColumnType(i)).getName());
@@ -69,6 +105,7 @@ public class Parity {
         List<String> adbcTypes = new ArrayList<>();
         try (DBCSession session = ds.openSession(DBeaverHarness.MONITOR, DBCExecutionPurpose.USER, "")) {
             DBCStatement st = session.prepareStatement(DBCStatementType.QUERY, sql, false, false, false);
+            if (limit > 0) st.setLimit(offset, limit);
             st.executeStatement();
             try (DBCResultSet rs = st.openResultSet()) {
                 for (DBCAttributeMetaData a : rs.getMeta().getAttributes()) {
@@ -83,7 +120,7 @@ public class Parity {
             }
             st.close();
         }
-        StringBuilder sb = new StringBuilder("{\"table\":\"" + table + "\",\"jdbc_rows\":" + jdbcRows.size() + ",\"adbc_rows\":" + adbcRows.size() + ",\"columns\":[");
+        StringBuilder sb = new StringBuilder("{\"table\":\"" + label(table, offset, limit) + "\",\"jdbc_rows\":" + jdbcRows.size() + ",\"adbc_rows\":" + adbcRows.size() + ",\"columns\":[");
         for (int col = 0; col < names.size(); col++) {
             int mismatches = 0;
             String jClass = null, aClass = null, jSample = null, aSample = null, firstDiff = null;
@@ -107,6 +144,27 @@ public class Parity {
         return sb.append("]}").toString();
     }
 
+    // JdbcFetch's getters, except that INTEGER uses getObject() (SQLite INTEGER is 64-bit, so getInt() truncates)
+    // and a getter that throws (SQLite JDBC parsing DATE text) falls back to getString().
+    static JdbcFetch.Getter[] getters(ResultSetMetaData md) throws SQLException {
+        JdbcFetch.Getter[] g = JdbcFetch.getters(md);
+        for (int i = 0; i < g.length; i++) {
+            JdbcFetch.Getter typed = md.getColumnType(i + 1) == java.sql.Types.INTEGER ? ResultSet::getObject : g[i];
+            g[i] = (rs, c) -> {
+                try {
+                    return typed.get(rs, c);
+                } catch (SQLException | RuntimeException ex) {
+                    try {
+                        return rs.getString(c);
+                    } catch (SQLException | RuntimeException again) {
+                        return "JDBC error: " + again.getMessage(); // still report the ADBC value
+                    }
+                }
+            };
+        }
+        return g;
+    }
+
     static String display(Object v) {
         if (v instanceof byte[] b) return HexFormat.of().formatHex(b);
         return String.valueOf(v);
@@ -122,7 +180,10 @@ public class Parity {
         if (v instanceof OffsetDateTime o) return o.toInstant().toString();
         if (v instanceof BigDecimal d) return d.stripTrailingZeros().toPlainString();
         if (v instanceof Boolean b) return b.toString();
-        if (v instanceof Float f) return new BigDecimal(f.toString()).stripTrailingZeros().toPlainString();
+        if (v instanceof Double d && !Double.isFinite(d)) return d.toString();
+        if (v instanceof Float f && !Float.isFinite(f)) return Double.toString(f);
+        // JDBC getDouble() widens FLOAT to double; compare the same widened value
+        if (v instanceof Float f) return new BigDecimal(Double.toString(f.doubleValue())).stripTrailingZeros().toPlainString();
         if (v instanceof Number n) return new BigDecimal(n.toString()).stripTrailingZeros().toPlainString();
         if (v instanceof TemporalAccessor) return v.toString();
         return v.toString();
