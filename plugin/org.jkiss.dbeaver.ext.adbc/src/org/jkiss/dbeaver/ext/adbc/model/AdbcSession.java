@@ -66,7 +66,7 @@ public class AdbcSession extends AbstractSession {
     @Override
     public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBCException {
         try {
-            dataSource.getAdbcConnection().cancel();
+            dataSource.cancelRunning(running -> running.getSession() == this);
         } catch (Exception e) {
             throw new DBCException("Error cancelling ADBC operation", e);
         }

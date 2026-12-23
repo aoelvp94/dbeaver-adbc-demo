@@ -245,7 +245,9 @@ java --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAM
 
 The plugin has one ADBC connection per data source. DuckDB fails with `connection has an open result; drain or destroy it before starting a new query` when two threads start work on that connection at the same moment, for example a query and the SQL editor's background metadata lookup, or two SQL editors. An open or partly fetched result alone does not cause it. SQLite is not affected.
 
-The plugin now starts queries and reads metadata one thread at a time. Fetching rows and cancelling do not wait. While DuckDB is computing the rows of a slow query, metadata and other queries on the same data source wait for it, and that wait can be cancelled.
+The plugin now uses the connection from one thread at a time, to start queries, fetch each batch of rows and read metadata. While DuckDB is computing the rows of a slow query, metadata and other queries on the same data source wait for it, and that wait can be cancelled.
+
+DuckDB's cancel stops whatever is running on the connection. The plugin used to pass on every cancel, so cancelling a query that was waiting, or one with a partly fetched result, also stopped the query running in another SQL editor. It now interrupts the driver only if the cancelled query is the one running.
 
 `local.bench.Concurrency` covers these cases and exits with status 1 on a failure. On macOS arm64, about a third of the DuckDB rounds failed before the change and none after it.
 

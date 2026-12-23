@@ -57,7 +57,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     @Override
     public boolean executeStatement() throws DBCException {
         try {
-            return getSession().getDataSource().callExclusively(getSession().getProgressMonitor(), adbc -> {
+            return getSession().getDataSource().callExclusively(getSession().getProgressMonitor(), this, adbc -> {
                 statement = adbc.createStatement();
                 statement.setSqlQuery(query);
                 queryResult = statement.executeQuery();
@@ -112,12 +112,17 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
 
     @Override
     public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBException {
-        if (statement != null) {
-            try {
-                statement.cancel();
-            } catch (AdbcException e) {
-                throw new DBCException("Error cancelling ADBC statement", e);
-            }
+        try {
+            getSession().getDataSource().cancelRunning(running -> running == this);
+        } catch (AdbcException e) {
+            throw new DBCException("Error cancelling ADBC statement", e);
+        }
+    }
+
+    void cancelNative() throws AdbcException {
+        org.apache.arrow.adbc.core.AdbcStatement current = statement;
+        if (current != null) {
+            current.cancel();
         }
     }
 

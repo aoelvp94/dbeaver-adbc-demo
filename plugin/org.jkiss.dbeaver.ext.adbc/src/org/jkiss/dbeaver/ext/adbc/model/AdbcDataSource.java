@@ -17,6 +17,7 @@
 package org.jkiss.dbeaver.ext.adbc.model;
 
 import org.apache.arrow.adbc.core.AdbcConnection;
+import org.apache.arrow.adbc.core.AdbcException;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
@@ -46,6 +47,7 @@ import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 /**
  * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
@@ -57,7 +59,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private static final long LOCK_POLL_MS = 100;
 
     /**
-     * Native calls that start work on the shared ADBC connection.
+     * Native calls on the shared ADBC connection.
      */
     @FunctionalInterface
     interface ConnectionCall<T> {
@@ -67,7 +69,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private final SQLDialect dialect = new AdbcDialect();
     private final long id = AbstractExecutionContext.generateContextId();
     private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
-    private final ReentrantLock connectionLock = new ReentrantLock();
+    // Fair, so that a long fetch, which takes it once per batch, does not starve other threads
+    private final ReentrantLock connectionLock = new ReentrantLock(true);
+    private final Object runningLock = new Object();
+    private AdbcStatement runningStatement;
     private final List<AdbcIsolatedContext> isolatedContexts = new CopyOnWriteArrayList<>();
     private AdbcNativeConnection connection;
     private AdbcDataSourceInfo info;
@@ -140,23 +145,54 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     /**
-     * Runs native calls that start a query or read metadata, one thread at a time. ADBC leaves it to the client to
-     * serialize access to a connection, and DuckDB fails with "connection has an open result" when two threads start
-     * work on it at once (for example, a query and the SQL editor's background metadata lookup).
+     * Runs native calls that start a query, fetch rows or read metadata, one thread at a time. ADBC leaves it to the
+     * client to serialize access to a connection, and DuckDB fails with "connection has an open result" when two threads
+     * start work on it at once (for example, a query and the SQL editor's background metadata lookup).
      * <p>
      * The lock covers only the calls themselves, never the lifetime of a result set: DBeaver reads metadata while a
-     * result set is still open. Fetching and cancelling do not take it. Waiting ends when the monitor is cancelled.
+     * result set is still open. Waiting ends when the monitor is cancelled.
+     *
+     * @param statement statement that the calls work for, which {@link #cancelRunning} may interrupt; null for metadata
      */
-    <T> T callExclusively(@NotNull DBRProgressMonitor monitor, @NotNull ConnectionCall<T> call) throws Exception {
+    <T> T callExclusively(
+        @NotNull DBRProgressMonitor monitor,
+        @Nullable AdbcStatement statement,
+        @NotNull ConnectionCall<T> call
+    ) throws Exception {
         while (!connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS)) {
             if (monitor.isCanceled()) {
                 throw new DBCException("Cancelled while waiting for the ADBC connection");
             }
         }
         try {
+            setRunningStatement(statement);
+            // A cancel that came before the line above found nothing to interrupt
+            if (statement != null && monitor.isCanceled()) {
+                throw new DBCException("Cancelled while waiting for the ADBC connection");
+            }
             return call.run(getAdbcConnection());
         } finally {
+            setRunningStatement(null);
             connectionLock.unlock();
+        }
+    }
+
+    private void setRunningStatement(@Nullable AdbcStatement statement) {
+        synchronized (runningLock) {
+            runningStatement = statement;
+        }
+    }
+
+    /**
+     * Interrupts the native call in progress if it works for a matching statement. DuckDB interrupts whatever runs on
+     * the connection, so cancelling a statement that is waiting or idle would stop another one. Holding
+     * {@code runningLock} keeps the next call from starting before the interrupt is sent.
+     */
+    void cancelRunning(@NotNull Predicate<AdbcStatement> filter) throws AdbcException {
+        synchronized (runningLock) {
+            if (runningStatement != null && filter.test(runningStatement)) {
+                runningStatement.cancelNative();
+            }
         }
     }
 
@@ -294,7 +330,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             return cached;
         }
         try {
-            return callExclusively(monitor, adbc -> {
+            return callExclusively(monitor, null, adbc -> {
                 // Another thread may have read them while this one waited
                 List<AdbcCatalog> result = catalogs;
                 if (result == null) {
