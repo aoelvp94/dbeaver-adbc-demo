@@ -256,7 +256,7 @@ java --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAM
 
 ## Closing isolated contexts
 
-DBeaver opens an "isolated" execution context for some jobs and closes it afterwards. The plugin used to hand out the data source itself, so closing the context closed the live connection. This happened with drivers that are not marked `embedded` (`adbc_custom`) after an export or import with "open new connections" (the default), and when a SQL editor closed. `adbc_duckdb` and `adbc_sqlite` are marked `embedded`, so they were affected only if the global SQL editor preference was set to always use a separate connection.
+DBeaver opens an "isolated" execution context for some jobs and closes it afterwards. The plugin used to hand out the data source itself, so closing the context closed the live connection. This happened with drivers that are not marked `embedded` (`adbc_custom`) when a SQL editor closed, after an export with "Use separate connections" ticked (off by default in the wizard), and after an import into the database with "open new connections" (on by default; read in the code, not run). `adbc_duckdb` and `adbc_sqlite` are marked `embedded`, so they were affected only if the global SQL editor preference was set to always use a separate connection.
 
 An isolated context now ends without closing the connection. It still shares that connection, so it sees temporary tables and in-memory databases, but it is not a separate database session.
 
