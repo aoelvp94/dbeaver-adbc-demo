@@ -45,14 +45,54 @@ Rows are streamed and not retained, so heap and RSS show streaming cost, not a g
 - The grid wrapper adds almost nothing: (c') vs (c) is -1% to +17%, and at most +14 ms on the 1M narrow case.
 - Heap peaks in the 1M modes are inflated by `-Xms2g` (the young gen fills before GC). Compare RSS rather than heap.
 
+## macOS arm64 (Apple M4)
+
+Apple M4, 10 cores, 24 GB, macOS (Darwin 27.2.0), Temurin JDK 21.0.13. Generated 2026-12-23 12:41 (UTC-3). Same harness, data generator, driver versions and JVM flags as the Linux run, with `libduckdb.dylib` v2.0.0 and the macOS arm64 `adbc-driver-sqlite` 1.13.0 wheel. Every cell is the warm median of **9** measured rounds after 2 warmup rounds (Linux: 5). RSS is the process peak from `/usr/bin/time -l` (maximum resident set size), the macOS counterpart of `VmHWM`. Raw data: `results/macos-arm64/bench.json`; load samples: `results/macos-arm64/load.log`.
+
+**The machine was not idle.** A Docker Desktop VM, Spotlight indexing and other apps kept the 1-minute load average between 7.8 and 18.5 (median 12.3) on 10 cores during the run, with about a third of memory free and macOS compressing memory. Read these numbers as indicative: the per-cell modes on 1M wide rows are the most affected (interquartile spread up to about ±20%), and an earlier, discarded attempt that overlapped another benchmark run measured the DuckDB `wide_1m` plugin path at 326 ms instead of 685 ms.
+
+### duckdb
+
+| shape | (a) JDBC row-by-row | (b) ADBC Arrow batches | (c) ADBC + Object[] rows | (c') ADBC via plugin DBCResultSet | (c')/(a) speedup |
+|---|---|---|---|---|---|
+| narrow_1m | 65 ms · RSS 640 MB | 27 ms · RSS 193 MB | 110 ms · RSS 603 MB | 101 ms · RSS 610 MB | 0.64x |
+| wide_1m | 2306 ms · RSS 846 MB | 80 ms · RSS 262 MB | 754 ms · RSS 720 MB | 685 ms · RSS 658 MB | 3.37x |
+| wide_100k | 172 ms · RSS 574 MB | 9 ms · RSS 187 MB | 36 ms · RSS 597 MB | 32 ms · RSS 658 MB | 5.38x |
+
+### sqlite
+
+| shape | (a) JDBC row-by-row | (b) ADBC Arrow batches | (c) ADBC + Object[] rows | (c') ADBC via plugin DBCResultSet | (c')/(a) speedup |
+|---|---|---|---|---|---|
+| narrow_1m | 411 ms · RSS 285 MB | 190 ms · RSS 160 MB | 248 ms · RSS 442 MB | 250 ms · RSS 444 MB | 1.64x |
+| wide_1m | 3515 ms · RSS 480 MB | 689 ms · RSS 160 MB | 1163 ms · RSS 634 MB | 1152 ms · RSS 714 MB | 3.05x |
+| wide_100k | 294 ms · RSS 416 MB | 70 ms · RSS 168 MB | 89 ms · RSS 600 MB | 131 ms · RSS 326 MB | 2.24x |
+
+What carries over from Linux:
+
+- The direction of every result is the same. On wide, mixed-type results the plugin path (c') beats JDBC by 3.4x to 5.4x on DuckDB and 2.2x to 3.1x on SQLite (Linux: 3.3x–3.7x and 2.3x–2.4x).
+- DuckDB `narrow_1m` is still the exception: JDBC 65 ms vs plugin 101 ms (0.64x; Linux 0.53x).
+- Raw Arrow (b) is the most stable mode and is as fast as or faster than on Linux: 80 ms for DuckDB `wide_1m` (Linux 85 ms) and 9 ms for `wide_100k` (Linux 16 ms). It stays at about 160–260 MB RSS where JDBC uses 480–850 MB.
+- JDBC on 1M wide rows is much slower here (DuckDB 2306 vs 997 ms, SQLite 3515 vs 2178 ms), as are the per-cell ADBC modes. Both allocate a Java object per cell, so they are the modes most exposed to the background load and memory pressure; this run cannot separate that from platform differences.
+- RSS is not directly comparable across the two platforms (different allocators and measurement sources). Within this run, ADBC Arrow batches use 2x–4x less peak memory than JDBC on every shape.
+
 ## Reproduce
 
 ```
 cd bench
+./fetch-native.sh                       # native ADBC drivers for this OS/arch into native/
+./build.sh <dbeaver plugins dir>        # compiles the harness into out/, writes cp-final.txt
+java -cp "out:$(cat cp-final.txt)" local.bench.Setup data   # data/bench.duckdb, data/bench.sqlite
 ./run_bench.sh            # WARMUP=2 ROUNDS=5 by default, writes bench.jsonl
 uv run --no-project python report.py   # writes bench.json + table.md
 ```
-Data is created by `local.bench.Setup` (`data/bench.duckdb`, `data/bench.sqlite`).
+`build.sh` needs JDK 21 (`JAVA_HOME`) and Maven (`mvn`, or `MVN=/path/to/mvn`). `<dbeaver plugins dir>` is the `plugins/` folder of a DBeaver CE build with the ADBC plugin installed (`DBeaver.app/Contents/Eclipse/plugins` on macOS).
+
+For another platform, keep the Linux results and write to a separate folder:
+
+```
+WARMUP=2 ROUNDS=9 OUT=results/macos-arm64/bench.jsonl ./run_bench.sh
+python3 report.py results/macos-arm64
+```
 
 ## Type parity (JDBC as DBeaver reads it vs ADBC plugin values)
 
