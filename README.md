@@ -11,7 +11,7 @@ Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at 
 - `plugin/org.jkiss.dbeaver.ext.adbc/`: plugin sources (no jars). `arrow/` is the JNI connection, Arrow-to-Java value mapping and `GetObjects` parser; `model/` is the DBeaver data source, session, statement, result set and navigator objects.
 - `dbeaver-adbc-plugin.patch`: `git` diff against `d1c64ba` (plugin sources plus one `<module>` line in `plugins/pom.xml`). The patch does not include `lib/*.jar` or `icons/`.
 - `bench/`: harness sources, `run_bench.sh`, `report.py`, results (`BENCH.md`, `bench.json`, `parity-*.json`).
-- `screenshots/`: SQL editor grid, navigator, and table editor taken from a local CE build under Xvfb.
+- `screenshots/`: SQL editor grid, navigator, and table editor taken from a local CE build under Xvfb, plus `table-editor-macos.png` from a native macOS build.
 - `scripts/fetch-plugin-libs.sh`: downloads the Arrow / ADBC Java jars into `lib/` (Maven Central).
 
 ## Apply the patch and build
@@ -84,7 +84,7 @@ Shapes are `SELECT * FROM <table>`: `narrow_1m` (1M rows × 4 numeric columns), 
 | wide_1m | 2178 ms · RSS 1326 MB | 729 ms · RSS 233 MB | 906 ms · RSS 1362 MB | 943 ms · RSS 1365 MB | 2.31x |
 | wide_100k | 247 ms · RSS 441 MB | 78 ms · RSS 177 MB | 100 ms · RSS 299 MB | 102 ms · RSS 322 MB | 2.43x |
 
-On wide, mixed-type results the plugin path beats JDBC by 3.3x–3.7x on DuckDB and 2.3x–2.4x on SQLite (997 → 300 ms and 2178 → 943 ms at 1M wide rows). Raw Arrow (b) is up to 12x faster than JDBC on DuckDB and keeps RSS around 350 MB instead of 1.5 GB. The exception is DuckDB `narrow_1m`: JDBC 51 ms vs plugin 96 ms, because DuckDB JDBC 2.x already fetches vectorized chunks and boxing four primitive columns costs more than JDBC getters.
+On wide, mixed-type results the plugin path beats JDBC by 3.3x–3.7x on DuckDB and 2.3x–2.4x on SQLite (997 → 300 ms and 2178 → 943 ms at 1M wide rows). Raw Arrow (b) is up to 12x faster than JDBC on DuckDB and keeps RSS around 350 MB instead of 1.5 GB. The exception is DuckDB `narrow_1m`: JDBC 51 ms vs plugin 96 ms, because DuckDB JDBC 2.x already fetches vectorized chunks and boxing four primitive columns costs more than JDBC getters. The plugin now converts numeric columns a batch at a time, which brings that case level with JDBC (see [Batch-wise column conversion](bench/BENCH.md#batch-wise-column-conversion)); the tables here were measured before that change.
 
 Full write-up, type-parity tables and reproduce steps: [`bench/BENCH.md`](bench/BENCH.md). Native driver libraries and generated `data/bench.duckdb` / `data/bench.sqlite` are not committed (they are large); `bench/fetch-native.sh` downloads `libduckdb.so` and `libadbc_driver_sqlite.so` into `bench/native/`. The harness needs the plugin jar plus `org.jkiss.dbeaver.model` and `org.jkiss.utils` from the DBeaver build (see `bench/run_bench.sh` and `bench/pom.xml`).
 
@@ -97,7 +97,7 @@ Same benchmark on an Apple M4 (10 cores, 24 GB), warm median of 9 rounds, plugin
 | duckdb | 101 vs 65 ms (0.64x) | 685 vs 2306 ms (3.37x) | 32 vs 172 ms (5.38x) |
 | sqlite | 250 vs 411 ms (1.64x) | 1152 vs 3515 ms (3.05x) | 131 vs 294 ms (2.24x) |
 
-The machine had background load (1-minute load average 7.8–18.5 on 10 cores, from a Docker VM and other apps), so treat these as indicative. The pattern matches Linux: ADBC wins on wide, mixed-type results, and DuckDB `narrow_1m` stays faster over JDBC. Full table, caveats and raw data: [`bench/BENCH.md`](bench/BENCH.md#macos-arm64-apple-m4) and `bench/results/macos-arm64/`. Type parity on macOS matches the Linux results.
+The machine had background load (1-minute load average 7.8–18.5 on 10 cores, from a Docker VM and other apps), so treat these as indicative. The pattern matches Linux: ADBC wins on wide, mixed-type results, and DuckDB `narrow_1m` was the one shape where JDBC was faster, until the batch-wise column conversion closed that gap. Full table, caveats and raw data: [`bench/BENCH.md`](bench/BENCH.md#macos-arm64-apple-m4) and `bench/results/macos-arm64/`. Type parity on macOS matches the Linux results.
 
 ## Type parity
 
@@ -113,12 +113,18 @@ On DuckDB, numeric, decimal, string, binary, boolean, date, timestamp and nested
 
 On SQLite, integer columns are JDBC `Integer` vs ADBC `Long` (SQLite has no distinct integer widths); values compared equal.
 
+A wider set of 55 single-type and edge-case tables is covered in [Type coverage](bench/BENCH.md#type-coverage).
+
 ## Known gaps
 
 - No `.ui` connection wizard page; connections are opened with a connection string or driver properties.
 - No `DBSDataContainer`, so some data-editor actions that go through that interface are missing.
-- The table editor column list is empty (navigator tables exist, but the editor does not list columns).
 - A single shared native connection is reused rather than a pool per session.
+- DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
+- The table editor lists DuckDB `ENUM` columns as `UTINYINT`; query results show the values as `VARCHAR`.
+- A SQLite query fails if a column changes type after the first batch of rows, because the ADBC driver fixes column types from the first rows.
+
+An earlier version of this list said the table editor column list was empty. It is not: the editor loads every column (`screenshots/table-editor.png` reports "11 items" for the 11 columns of `wide_100k`), but under Xvfb the rows were not painted. On a native macOS build the editor shows names, types and positions (`screenshots/table-editor-macos.png`).
 
 ## Prior art (DBeaver)
 

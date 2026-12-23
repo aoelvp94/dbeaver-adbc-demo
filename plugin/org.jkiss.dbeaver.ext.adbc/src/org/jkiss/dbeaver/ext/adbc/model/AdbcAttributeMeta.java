@@ -31,10 +31,11 @@ public class AdbcAttributeMeta implements DBCAttributeMetaData {
     private final int index;
     private final ArrowColumnType type;
 
-    AdbcAttributeMeta(@NotNull Field field, int index) {
+    /** {@code valueField} gives the column type: the field itself, or for a dictionary-encoded field its dictionary's values. */
+    AdbcAttributeMeta(@NotNull Field field, @NotNull Field valueField, int index) {
         this.field = field;
         this.index = index;
-        this.type = ArrowValues.columnType(field);
+        this.type = ArrowValues.columnType(valueField);
     }
 
     @NotNull
