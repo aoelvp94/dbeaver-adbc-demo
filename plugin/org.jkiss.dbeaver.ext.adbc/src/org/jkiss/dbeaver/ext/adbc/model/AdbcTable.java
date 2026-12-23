@@ -42,7 +42,7 @@ public class AdbcTable implements DBSEntity {
     private final AdbcSchema schema;
     private final String name;
     private final String tableType;
-    private List<AdbcTableColumn> columns;
+    private volatile List<AdbcTableColumn> columns;
 
     AdbcTable(@NotNull AdbcSchema schema, @NotNull AdbcObjects.TableInfo info) {
         this.schema = schema;
@@ -95,25 +95,35 @@ public class AdbcTable implements DBSEntity {
     @Association
     @NotNull
     @Override
-    public synchronized List<AdbcTableColumn> getAttributes(@NotNull DBRProgressMonitor monitor) throws DBException {
-        if (columns == null) {
-            try {
-                String catalogName = schema.getParentObject().getName();
-                Schema arrowSchema = getDataSource().getAdbcConnection().getTableSchema(
-                    catalogName.isEmpty() ? null : catalogName,
-                    schema.getName().isEmpty() ? null : schema.getName(),
-                    name);
-                List<AdbcTableColumn> result = new ArrayList<>();
-                int position = 1;
-                for (Field field : arrowSchema.getFields()) {
-                    result.add(new AdbcTableColumn(this, field, position++));
-                }
-                columns = result;
-            } catch (Exception e) {
-                throw new DBCException("Error reading schema of table '" + name + "'", e);
-            }
+    public List<AdbcTableColumn> getAttributes(@NotNull DBRProgressMonitor monitor) throws DBException {
+        List<AdbcTableColumn> cached = columns;
+        if (cached != null) {
+            return cached;
         }
-        return columns;
+        try {
+            return getDataSource().callExclusively(monitor, adbc -> {
+                // Another thread may have read them while this one waited
+                List<AdbcTableColumn> result = columns;
+                if (result == null) {
+                    String catalogName = schema.getParentObject().getName();
+                    Schema arrowSchema = adbc.getTableSchema(
+                        catalogName.isEmpty() ? null : catalogName,
+                        schema.getName().isEmpty() ? null : schema.getName(),
+                        name);
+                    result = new ArrayList<>();
+                    int position = 1;
+                    for (Field field : arrowSchema.getFields()) {
+                        result.add(new AdbcTableColumn(this, field, position++));
+                    }
+                    columns = result;
+                }
+                return result;
+            });
+        } catch (DBException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DBCException("Error reading schema of table '" + name + "'", e);
+        }
     }
 
     @Nullable

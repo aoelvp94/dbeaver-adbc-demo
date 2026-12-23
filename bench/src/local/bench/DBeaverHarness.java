@@ -29,7 +29,13 @@ public final class DBeaverHarness {
         }
     }
 
-    public static final VoidProgressMonitor MONITOR = new VoidProgressMonitor();
+    /** The stock monitor asks the DBeaver platform, which is not running here, whether it is shutting down. */
+    public static final VoidProgressMonitor MONITOR = new VoidProgressMonitor() {
+        @Override
+        public boolean isCanceled() {
+            return false;
+        }
+    };
 
     public static AdbcDataSource open(Map<String, String> driverParams, String database) throws Exception {
         DBPConnectionConfiguration cfg = new DBPConnectionConfiguration();

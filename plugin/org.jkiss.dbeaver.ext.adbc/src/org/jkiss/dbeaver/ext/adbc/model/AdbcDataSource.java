@@ -43,6 +43,8 @@ import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.utils.CommonUtils;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
@@ -51,13 +53,23 @@ import java.util.*;
 public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 
     private static final Log log = Log.getLog(AdbcDataSource.class);
+    private static final long LOCK_POLL_MS = 100;
+
+    /**
+     * Native calls that start work on the shared ADBC connection.
+     */
+    @FunctionalInterface
+    interface ConnectionCall<T> {
+        T run(@NotNull AdbcConnection connection) throws Exception;
+    }
 
     private final SQLDialect dialect = new AdbcDialect();
     private final long id = AbstractExecutionContext.generateContextId();
     private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
+    private final ReentrantLock connectionLock = new ReentrantLock();
     private AdbcNativeConnection connection;
     private AdbcDataSourceInfo info;
-    private List<AdbcCatalog> catalogs;
+    private volatile List<AdbcCatalog> catalogs;
 
     public AdbcDataSource(@NotNull DBPDataSourceContainer container) {
         super(container);
@@ -123,6 +135,27 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             throw new DBCException("ADBC connection is closed");
         }
         return connection.getConnection();
+    }
+
+    /**
+     * Runs native calls that start a query or read metadata, one thread at a time. ADBC leaves it to the client to
+     * serialize access to a connection, and DuckDB fails with "connection has an open result" when two threads start
+     * work on it at once (for example, a query and the SQL editor's background metadata lookup).
+     * <p>
+     * The lock covers only the calls themselves, never the lifetime of a result set: DBeaver reads metadata while a
+     * result set is still open. Fetching and cancelling do not take it. Waiting ends when the monitor is cancelled.
+     */
+    <T> T callExclusively(@NotNull DBRProgressMonitor monitor, @NotNull ConnectionCall<T> call) throws Exception {
+        while (!connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS)) {
+            if (monitor.isCanceled()) {
+                throw new DBCException("Cancelled while waiting for the ADBC connection");
+            }
+        }
+        try {
+            return call.run(getAdbcConnection());
+        } finally {
+            connectionLock.unlock();
+        }
     }
 
     @NotNull
@@ -239,19 +272,29 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     @Association
-    public synchronized List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
-        if (catalogs == null) {
-            try {
-                List<AdbcCatalog> result = new ArrayList<>();
-                for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(getAdbcConnection())) {
-                    result.add(new AdbcCatalog(this, catalogInfo));
-                }
-                catalogs = result;
-            } catch (Exception e) {
-                throw new DBCException("Error reading ADBC objects", e);
-            }
+    public List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
+        List<AdbcCatalog> cached = catalogs;
+        if (cached != null) {
+            return cached;
         }
-        return catalogs;
+        try {
+            return callExclusively(monitor, adbc -> {
+                // Another thread may have read them while this one waited
+                List<AdbcCatalog> result = catalogs;
+                if (result == null) {
+                    result = new ArrayList<>();
+                    for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(adbc)) {
+                        result.add(new AdbcCatalog(this, catalogInfo));
+                    }
+                    catalogs = result;
+                }
+                return result;
+            });
+        } catch (DBException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DBCException("Error reading ADBC objects", e);
+        }
     }
 
     @Override

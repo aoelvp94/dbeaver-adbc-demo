@@ -1487,10 +1487,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..e42494e
+index 0000000..f1692f1
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,328 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1536,6 +1536,8 @@ index 0000000..e42494e
 +import org.jkiss.utils.CommonUtils;
 +
 +import java.util.*;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.locks.ReentrantLock;
 +
 +/**
 + * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
@@ -1544,13 +1546,23 @@ index 0000000..e42494e
 +public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 +
 +    private static final Log log = Log.getLog(AdbcDataSource.class);
++    private static final long LOCK_POLL_MS = 100;
++
++    /**
++     * Native calls that start work on the shared ADBC connection.
++     */
++    @FunctionalInterface
++    interface ConnectionCall<T> {
++        T run(@NotNull AdbcConnection connection) throws Exception;
++    }
 +
 +    private final SQLDialect dialect = new AdbcDialect();
 +    private final long id = AbstractExecutionContext.generateContextId();
 +    private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
++    private final ReentrantLock connectionLock = new ReentrantLock();
 +    private AdbcNativeConnection connection;
 +    private AdbcDataSourceInfo info;
-+    private List<AdbcCatalog> catalogs;
++    private volatile List<AdbcCatalog> catalogs;
 +
 +    public AdbcDataSource(@NotNull DBPDataSourceContainer container) {
 +        super(container);
@@ -1616,6 +1628,27 @@ index 0000000..e42494e
 +            throw new DBCException("ADBC connection is closed");
 +        }
 +        return connection.getConnection();
++    }
++
++    /**
++     * Runs native calls that start a query or read metadata, one thread at a time. ADBC leaves it to the client to
++     * serialize access to a connection, and DuckDB fails with "connection has an open result" when two threads start
++     * work on it at once (for example, a query and the SQL editor's background metadata lookup).
++     * <p>
++     * The lock covers only the calls themselves, never the lifetime of a result set: DBeaver reads metadata while a
++     * result set is still open. Fetching and cancelling do not take it. Waiting ends when the monitor is cancelled.
++     */
++    <T> T callExclusively(@NotNull DBRProgressMonitor monitor, @NotNull ConnectionCall<T> call) throws Exception {
++        while (!connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS)) {
++            if (monitor.isCanceled()) {
++                throw new DBCException("Cancelled while waiting for the ADBC connection");
++            }
++        }
++        try {
++            return call.run(getAdbcConnection());
++        } finally {
++            connectionLock.unlock();
++        }
 +    }
 +
 +    @NotNull
@@ -1732,19 +1765,29 @@ index 0000000..e42494e
 +    }
 +
 +    @Association
-+    public synchronized List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
-+        if (catalogs == null) {
-+            try {
-+                List<AdbcCatalog> result = new ArrayList<>();
-+                for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(getAdbcConnection())) {
-+                    result.add(new AdbcCatalog(this, catalogInfo));
-+                }
-+                catalogs = result;
-+            } catch (Exception e) {
-+                throw new DBCException("Error reading ADBC objects", e);
-+            }
++    public List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
++        List<AdbcCatalog> cached = catalogs;
++        if (cached != null) {
++            return cached;
 +        }
-+        return catalogs;
++        try {
++            return callExclusively(monitor, adbc -> {
++                // Another thread may have read them while this one waited
++                List<AdbcCatalog> result = catalogs;
++                if (result == null) {
++                    result = new ArrayList<>();
++                    for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(adbc)) {
++                        result.add(new AdbcCatalog(this, catalogInfo));
++                    }
++                    catalogs = result;
++                }
++                return result;
++            });
++        } catch (DBException e) {
++            throw e;
++        } catch (Exception e) {
++            throw new DBCException("Error reading ADBC objects", e);
++        }
 +    }
 +
 +    @Override
@@ -2327,10 +2370,10 @@ index 0000000..9e612bd
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..1ef5c0f
+index 0000000..33fb47e
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,142 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2366,7 +2409,8 @@ index 0000000..1ef5c0f
 +    private static final Log log = Log.getLog(AdbcStatement.class);
 +
 +    private final String query;
-+    private org.apache.arrow.adbc.core.AdbcStatement statement;
++    // Read by the thread that cancels
++    private volatile org.apache.arrow.adbc.core.AdbcStatement statement;
 +    private QueryResult queryResult;
 +    private boolean resultSetOpened;
 +    private long offset;
@@ -2389,11 +2433,15 @@ index 0000000..1ef5c0f
 +    @Override
 +    public boolean executeStatement() throws DBCException {
 +        try {
-+            statement = getSession().getDataSource().getAdbcConnection().createStatement();
-+            statement.setSqlQuery(query);
-+            queryResult = statement.executeQuery();
-+            return true;
-+        } catch (AdbcException e) {
++            return getSession().getDataSource().callExclusively(getSession().getProgressMonitor(), adbc -> {
++                statement = adbc.createStatement();
++                statement.setSqlQuery(query);
++                queryResult = statement.executeQuery();
++                return true;
++            });
++        } catch (DBCException e) {
++            throw e;
++        } catch (Exception e) {
 +            throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
 +        }
 +    }
@@ -2470,10 +2518,10 @@ index 0000000..1ef5c0f
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
 new file mode 100644
-index 0000000..92c3dac
+index 0000000..ac8115a
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,152 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2518,7 +2566,7 @@ index 0000000..92c3dac
 +    private final AdbcSchema schema;
 +    private final String name;
 +    private final String tableType;
-+    private List<AdbcTableColumn> columns;
++    private volatile List<AdbcTableColumn> columns;
 +
 +    AdbcTable(@NotNull AdbcSchema schema, @NotNull AdbcObjects.TableInfo info) {
 +        this.schema = schema;
@@ -2571,25 +2619,35 @@ index 0000000..92c3dac
 +    @Association
 +    @NotNull
 +    @Override
-+    public synchronized List<AdbcTableColumn> getAttributes(@NotNull DBRProgressMonitor monitor) throws DBException {
-+        if (columns == null) {
-+            try {
-+                String catalogName = schema.getParentObject().getName();
-+                Schema arrowSchema = getDataSource().getAdbcConnection().getTableSchema(
-+                    catalogName.isEmpty() ? null : catalogName,
-+                    schema.getName().isEmpty() ? null : schema.getName(),
-+                    name);
-+                List<AdbcTableColumn> result = new ArrayList<>();
-+                int position = 1;
-+                for (Field field : arrowSchema.getFields()) {
-+                    result.add(new AdbcTableColumn(this, field, position++));
-+                }
-+                columns = result;
-+            } catch (Exception e) {
-+                throw new DBCException("Error reading schema of table '" + name + "'", e);
-+            }
++    public List<AdbcTableColumn> getAttributes(@NotNull DBRProgressMonitor monitor) throws DBException {
++        List<AdbcTableColumn> cached = columns;
++        if (cached != null) {
++            return cached;
 +        }
-+        return columns;
++        try {
++            return getDataSource().callExclusively(monitor, adbc -> {
++                // Another thread may have read them while this one waited
++                List<AdbcTableColumn> result = columns;
++                if (result == null) {
++                    String catalogName = schema.getParentObject().getName();
++                    Schema arrowSchema = adbc.getTableSchema(
++                        catalogName.isEmpty() ? null : catalogName,
++                        schema.getName().isEmpty() ? null : schema.getName(),
++                        name);
++                    result = new ArrayList<>();
++                    int position = 1;
++                    for (Field field : arrowSchema.getFields()) {
++                        result.add(new AdbcTableColumn(this, field, position++));
++                    }
++                    columns = result;
++                }
++                return result;
++            });
++        } catch (DBException e) {
++            throw e;
++        } catch (Exception e) {
++            throw new DBCException("Error reading schema of table '" + name + "'", e);
++        }
 +    }
 +
 +    @Nullable
