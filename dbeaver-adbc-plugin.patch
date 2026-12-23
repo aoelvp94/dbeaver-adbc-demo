@@ -530,10 +530,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..3199fbe
+index 0000000..81bd47d
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,345 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -578,7 +578,6 @@ index 0000000..3199fbe
 +import java.time.ZoneId;
 +import java.time.ZoneOffset;
 +import java.util.ArrayList;
-+import java.util.LinkedHashMap;
 +import java.util.List;
 +import java.util.Map;
 +
@@ -749,7 +748,7 @@ index 0000000..3199fbe
 +            ArrowColumnReader key = reader(entry.get(0), dictionaries);
 +            ArrowColumnReader value = reader(entry.get(1), dictionaries);
 +            return row -> {
-+                Map<Object, Object> result = new LinkedHashMap<>();
++                Map<Object, Object> result = new NestedMap<>();
 +                for (int i = v.getElementStartIndex(row), end = v.getElementEndIndex(row); i < end; i++) {
 +                    result.put(key.read(i), value.read(i));
 +                }
@@ -775,7 +774,7 @@ index 0000000..3199fbe
 +                readers[i] = reader(children.get(i), dictionaries);
 +            }
 +            return row -> {
-+                Map<String, Object> result = new LinkedHashMap<>();
++                Map<String, Object> result = new NestedMap<>();
 +                for (int i = 0; i < names.length; i++) {
 +                    result.put(names[i], readers[i].read(row));
 +                }
@@ -824,7 +823,7 @@ index 0000000..3199fbe
 +        if (value instanceof Text text) {
 +            return text.toString();
 +        } else if (value instanceof Map<?, ?> map) {
-+            Map<String, Object> result = new LinkedHashMap<>();
++            Map<String, Object> result = new NestedMap<>();
 +            map.forEach((k, v) -> result.put(String.valueOf(plain(k)), plain(v)));
 +            return result;
 +        } else if (value instanceof List<?> list) {
@@ -878,6 +877,61 @@ index 0000000..3199fbe
 +
 +    private static ArrowColumnType simple(String name, int sqlType, String kind) {
 +        return new ArrowColumnType(name, sqlType, kind, null, null, 0);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/NestedMap.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/NestedMap.java
+new file mode 100644
+index 0000000..57f832c
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/NestedMap.java
+@@ -0,0 +1,49 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import java.util.Collection;
++import java.util.HexFormat;
++import java.util.LinkedHashMap;
++import java.util.stream.Collectors;
++
++/**
++ * A STRUCT or MAP value. DBeaver prints it with {@code toString()} in the grid, the value panel and exports, so binary
++ * values inside it are written as hex here instead of as Java object references.
++ */
++final class NestedMap<K, V> extends LinkedHashMap<K, V> {
++
++    // Same limit as DBeaver's own default display of a byte[]
++    private static final int MAX_BINARY_LENGTH = 2000;
++
++    @Override
++    public String toString() {
++        return entrySet().stream()
++            .map(e -> format(e.getKey()) + "=" + format(e.getValue()))
++            .collect(Collectors.joining(", ", "{", "}"));
++    }
++
++    private static String format(Object value) {
++        if (value instanceof byte[] bytes) {
++            String hex = HexFormat.of().withUpperCase().formatHex(bytes, 0, Math.min(bytes.length, MAX_BINARY_LENGTH));
++            return bytes.length > MAX_BINARY_LENGTH ? hex + "..." : hex;
++        } else if (value instanceof Collection<?> list) {
++            return list.stream().map(NestedMap::format).collect(Collectors.joining(", ", "[", "]"));
++        }
++        return String.valueOf(value);
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java
@@ -1142,6 +1196,293 @@ index 0000000..3f44404
 +
 +    @Override
 +    public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) {
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentBytes.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentBytes.java
+new file mode 100644
+index 0000000..75c703e
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentBytes.java
+@@ -0,0 +1,166 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.DBException;
++import org.jkiss.dbeaver.model.DBValueFormatting;
++import org.jkiss.dbeaver.model.data.DBDContentCached;
++import org.jkiss.dbeaver.model.data.DBDContentStorage;
++import org.jkiss.dbeaver.model.data.DBDDisplayFormat;
++import org.jkiss.dbeaver.model.data.DBDValueCloneable;
++import org.jkiss.dbeaver.model.exec.DBCException;
++import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
++import org.jkiss.dbeaver.model.impl.data.AbstractContent;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.utils.MimeTypes;
++
++import java.io.ByteArrayInputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.InputStreamReader;
++import java.io.Reader;
++import java.util.Arrays;
++
++/**
++ * Binary value held in memory. DBeaver's value panel, content editors and exports work on {@code DBDContent}, not on raw
++ * {@code byte[]}. This is the ADBC counterpart of {@code JDBCContentBytes}, which is tied to JDBC sessions.
++ */
++public class AdbcContentBytes extends AbstractContent implements DBDContentStorage, DBDContentCached, DBDValueCloneable {
++
++    private final byte[] originalData;
++    private byte[] data;
++
++    AdbcContentBytes(@NotNull DBCExecutionContext executionContext, @Nullable byte[] data) {
++        super(executionContext);
++        this.originalData = data;
++        this.data = data;
++    }
++
++    private AdbcContentBytes(@NotNull AdbcContentBytes copyFrom) {
++        super(copyFrom);
++        this.originalData = copyFrom.originalData;
++        this.data = copyFrom.data;
++    }
++
++    @NotNull
++    @Override
++    public InputStream getContentStream() {
++        return new ByteArrayInputStream(data == null ? new byte[0] : data);
++    }
++
++    @NotNull
++    @Override
++    public Reader getContentReader() throws IOException {
++        return new InputStreamReader(getContentStream(), getCharset());
++    }
++
++    @Override
++    public long getContentLength() {
++        return data == null ? 0 : data.length;
++    }
++
++    @NotNull
++    @Override
++    public String getCharset() {
++        return DBValueFormatting.getDefaultBinaryFileEncoding(getDataSource());
++    }
++
++    @NotNull
++    @Override
++    public String getContentType() {
++        return MimeTypes.OCTET_STREAM;
++    }
++
++    @NotNull
++    @Override
++    public DBDContentStorage getContents(@NotNull DBRProgressMonitor monitor) {
++        return this;
++    }
++
++    @Override
++    public boolean updateContents(@NotNull DBRProgressMonitor monitor, @Nullable DBDContentStorage storage) throws DBException {
++        if (storage == null) {
++            data = null;
++        } else {
++            try (InputStream stream = storage.getContentStream()) {
++                data = stream.readAllBytes();
++            } catch (IOException e) {
++                throw new DBCException("Error reading content", e);
++            }
++        }
++        modified = true;
++        return false;
++    }
++
++    @Override
++    public void resetContents() {
++        data = originalData;
++        modified = false;
++    }
++
++    @Nullable
++    @Override
++    public byte[] getRawValue() {
++        return data;
++    }
++
++    @Nullable
++    @Override
++    public Object getCachedValue() {
++        return data;
++    }
++
++    @Override
++    public boolean isNull() {
++        return data == null;
++    }
++
++    @Override
++    public void release() {
++        data = originalData;
++    }
++
++    @Nullable
++    @Override
++    public String getDisplayString(@NotNull DBDDisplayFormat format) {
++        return data == null ? null : DBValueFormatting.formatBinaryString(getDataSource(), data, format);
++    }
++
++    @NotNull
++    @Override
++    public DBDContentStorage cloneStorage(@NotNull DBRProgressMonitor monitor) {
++        return cloneValue(monitor);
++    }
++
++    @NotNull
++    @Override
++    public AdbcContentBytes cloneValue(@NotNull DBRProgressMonitor monitor) {
++        return new AdbcContentBytes(this);
++    }
++
++    @Override
++    public boolean equals(Object obj) {
++        return obj instanceof AdbcContentBytes other && Arrays.equals(data, other.data);
++    }
++
++    @Override
++    public int hashCode() {
++        return Arrays.hashCode(data);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentValueHandler.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentValueHandler.java
+new file mode 100644
+index 0000000..0add624
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentValueHandler.java
+@@ -0,0 +1,109 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.DBPDataSource;
++import org.jkiss.dbeaver.model.DBValueFormatting;
++import org.jkiss.dbeaver.model.data.DBDContent;
++import org.jkiss.dbeaver.model.data.DBDContentStorage;
++import org.jkiss.dbeaver.model.data.DBDContentValueHandler;
++import org.jkiss.dbeaver.model.data.DBDDisplayFormat;
++import org.jkiss.dbeaver.model.data.DBDValueCloneable;
++import org.jkiss.dbeaver.model.exec.DBCException;
++import org.jkiss.dbeaver.model.exec.DBCResultSet;
++import org.jkiss.dbeaver.model.exec.DBCSession;
++import org.jkiss.dbeaver.model.impl.data.DefaultValueHandler;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.model.struct.DBSTypedObject;
++import org.jkiss.dbeaver.utils.MimeTypes;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.Writer;
++
++/**
++ * Presents binary columns to DBeaver as {@link DBDContent}.
++ */
++public class AdbcContentValueHandler extends DefaultValueHandler implements DBDContentValueHandler {
++
++    public static final AdbcContentValueHandler INSTANCE = new AdbcContentValueHandler();
++
++    @NotNull
++    @Override
++    public String getValueContentType(@NotNull DBSTypedObject attribute) {
++        return MimeTypes.OCTET_STREAM;
++    }
++
++    @Override
++    public Object fetchValueObject(
++        @NotNull DBCSession session,
++        @NotNull DBCResultSet resultSet,
++        @NotNull DBSTypedObject type,
++        int index
++    ) throws DBCException {
++        return getValueFromObject(session, type, resultSet.getAttributeValue(index), false, false);
++    }
++
++    @Override
++    public Object getValueFromObject(
++        @NotNull DBCSession session,
++        @NotNull DBSTypedObject type,
++        @Nullable Object object,
++        boolean copy,
++        boolean validateValue
++    ) throws DBCException {
++        if (object == null || object instanceof byte[]) {
++            return new AdbcContentBytes(session.getExecutionContext(), (byte[]) object);
++        } else if (object instanceof String string) {
++            // Clipboard and filter values arrive as text in the display format
++            return new AdbcContentBytes(
++                session.getExecutionContext(),
++                DBValueFormatting.getBinaryPresentation(session.getDataSource()).toBytes(string));
++        } else if (copy && object instanceof DBDValueCloneable cloneable) {
++            return cloneable.cloneValue(session.getProgressMonitor());
++        }
++        return object;
++    }
++
++    @NotNull
++    @Override
++    public String getValueDisplayString(@NotNull DBSTypedObject column, @Nullable Object value, @NotNull DBDDisplayFormat format) {
++        String display = value instanceof DBDContent content ? content.getDisplayString(format) : null;
++        return display != null ? display : super.getValueDisplayString(column, value instanceof DBDContent ? null : value, format);
++    }
++
++    @Override
++    public void writeStreamValue(
++        @NotNull DBRProgressMonitor monitor,
++        @NotNull DBPDataSource dataSource,
++        @NotNull DBSTypedObject type,
++        @NotNull DBDContent object,
++        @NotNull Writer writer
++    ) throws DBCException, IOException {
++        DBDContentStorage storage = object.isNull() ? null : object.getContents(monitor);
++        if (storage == null) {
++            writer.write("NULL");
++            return;
++        }
++        try (InputStream stream = storage.getContentStream()) {
++            byte[] bytes = stream.readAllBytes();
++            writer.write(dataSource.getSQLDialect().getNativeBinaryFormatter().toString(bytes, 0, bytes.length));
++        }
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
@@ -2425,10 +2766,10 @@ index 0000000..ccd047e
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java
 new file mode 100644
-index 0000000..30e69cc
+index 0000000..c1c72ba
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,33 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2447,6 +2788,7 @@ index 0000000..30e69cc
 + */
 +package org.jkiss.dbeaver.ext.adbc.model;
 +
++import org.jkiss.dbeaver.model.DBPDataKind;
 +import org.jkiss.dbeaver.model.DBPDataSource;
 +import org.jkiss.dbeaver.model.data.DBDFormatSettings;
 +import org.jkiss.dbeaver.model.data.DBDValueHandler;
@@ -2458,7 +2800,7 @@ index 0000000..30e69cc
 +
 +    @Override
 +    public DBDValueHandler getValueHandler(DBPDataSource dataSource, DBDFormatSettings preferences, DBSTypedObject typedObject) {
-+        return DefaultValueHandler.INSTANCE;
++        return typedObject.getDataKind() == DBPDataKind.BINARY ? AdbcContentValueHandler.INSTANCE : DefaultValueHandler.INSTANCE;
 +    }
 +}
 diff --git a/plugins/pom.xml b/plugins/pom.xml
