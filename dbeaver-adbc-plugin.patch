@@ -1487,10 +1487,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..07c8a59
+index 0000000..4bf1383
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,502 @@
+@@ -0,0 +1,545 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1511,6 +1511,7 @@ index 0000000..07c8a59
 +
 +import org.apache.arrow.adbc.core.AdbcConnection;
 +import org.apache.arrow.adbc.core.AdbcException;
++import org.apache.arrow.adbc.core.AdbcStatusCode;
 +import org.jkiss.code.NotNull;
 +import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
@@ -1550,6 +1551,7 @@ index 0000000..07c8a59
 +
 +    private static final Log log = Log.getLog(AdbcDataSource.class);
 +    private static final long LOCK_POLL_MS = 100;
++    private static final long CANCEL_WAIT_MS = 1000;
 +
 +    /**
 +     * Native calls on the shared ADBC connection.
@@ -1798,6 +1800,47 @@ index 0000000..07c8a59
 +            } else if (unfinishedStatement != null && !unfinishedInterrupted && filter.test(unfinishedStatement)) {
 +                unfinishedInterrupted = true;
 +                unfinishedStatement.cancelNative();
++            }
++        }
++    }
++
++    /**
++     * Cancels matching statements for the user.
++     *
++     * @throws DBCFeatureNotSupportedException if the driver does not implement cancel, as for SQLite, and the query
++     *     still runs after a short wait. Without native cancel, a query stops only between batches of rows.
++     */
++    void cancel(@NotNull Predicate<AdbcStatement> filter) throws DBCException {
++        try {
++            cancelStatements(filter);
++        } catch (AdbcException e) {
++            if (e.getStatus() != AdbcStatusCode.NOT_IMPLEMENTED) {
++                throw new DBCException("Error cancelling ADBC statement", e);
++            }
++            if (runsAfterWait(filter)) {
++                throw new DBCFeatureNotSupportedException(
++                    "The ADBC driver of this connection cannot cancel a running query.\n\n"
++                        + "The query goes on until it finishes. Other queries on this connection wait for it.");
++            }
++        }
++    }
++
++    private boolean runsAfterWait(@NotNull Predicate<AdbcStatement> filter) {
++        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CANCEL_WAIT_MS);
++        while (true) {
++            synchronized (statementLock) {
++                if (runningStatement == null || !filter.test(runningStatement)) {
++                    return false;
++                }
++            }
++            if (System.nanoTime() >= end) {
++                return true;
++            }
++            try {
++                Thread.sleep(LOCK_POLL_MS);
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++                return false;
 +            }
 +        }
 +    }
@@ -2541,10 +2584,10 @@ index 0000000..3cf14dc
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
 new file mode 100644
-index 0000000..5a7cde6
+index 0000000..e531adf
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,76 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2568,6 +2611,7 @@ index 0000000..5a7cde6
 +import org.jkiss.dbeaver.model.exec.*;
 +import org.jkiss.dbeaver.model.impl.AbstractSession;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.runtime.DBWorkbench;
 +
 +public class AdbcSession extends AbstractSession {
 +
@@ -2613,18 +2657,19 @@ index 0000000..5a7cde6
 +    @Override
 +    public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBCException {
 +        try {
-+            dataSource.cancelStatements(statement -> statement.getSession() == this);
-+        } catch (Exception e) {
-+            throw new DBCException("Error cancelling ADBC operation", e);
++            dataSource.cancel(statement -> statement.getSession() == this);
++        } catch (DBCFeatureNotSupportedException e) {
++            // DBeaver would show only "Cancel error" for an exception
++            DBWorkbench.getPlatformUI().showWarningMessageBox("Query cannot be cancelled", e.getMessage());
 +        }
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..7cb855b
+index 0000000..18b8f21
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,151 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2743,11 +2788,7 @@ index 0000000..7cb855b
 +    @Override
 +    public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBException {
 +        cancelled = true;
-+        try {
-+            getSession().getDataSource().cancelStatements(statement -> statement == this);
-+        } catch (AdbcException e) {
-+            throw new DBCException("Error cancelling ADBC statement", e);
-+        }
++        getSession().getDataSource().cancel(statement -> statement == this);
 +    }
 +
 +    boolean isCancelled() {

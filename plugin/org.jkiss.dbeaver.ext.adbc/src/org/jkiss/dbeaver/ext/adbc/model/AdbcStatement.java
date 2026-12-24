@@ -116,11 +116,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     @Override
     public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBException {
         cancelled = true;
-        try {
-            getSession().getDataSource().cancelStatements(statement -> statement == this);
-        } catch (AdbcException e) {
-            throw new DBCException("Error cancelling ADBC statement", e);
-        }
+        getSession().getDataSource().cancel(statement -> statement == this);
     }
 
     boolean isCancelled() {
