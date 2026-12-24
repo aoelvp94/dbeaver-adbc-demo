@@ -309,6 +309,15 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         }
     }
 
+    @Override
+    public Object getDataSourceFeature(String featureId) {
+        if (FEATURE_DATA_IMPORT.equals(featureId)) {
+            // Tables do not implement DBSDataManipulator, so DBeaver can't write to them
+            return false;
+        }
+        return super.getDataSourceFeature(featureId);
+    }
+
     @NotNull
     @Override
     public DBPDataSourceInfo getInfo() {

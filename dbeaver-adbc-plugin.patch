@@ -1487,10 +1487,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..42bc3e5
+index 0000000..07c8a59
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,502 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1800,6 +1800,15 @@ index 0000000..42bc3e5
 +                unfinishedStatement.cancelNative();
 +            }
 +        }
++    }
++
++    @Override
++    public Object getDataSourceFeature(String featureId) {
++        if (FEATURE_DATA_IMPORT.equals(featureId)) {
++            // Tables do not implement DBSDataManipulator, so DBeaver can't write to them
++            return false;
++        }
++        return super.getDataSourceFeature(featureId);
 +    }
 +
 +    @NotNull
