@@ -62,7 +62,9 @@ public class Concurrency {
                 query(s.ds, QUERY, ROWS);
             }
         });
-        if (e.name().equals("duckdb")) { // the SQLite ADBC driver does not implement cancel
+        if (e.name().equals("sqlite")) { // its ADBC driver does not implement cancel
+            check("say that a running query cannot be cancelled", () -> cancelUnsupported(e));
+        } else {
             check("cancel a running query", () -> cancelRunning(e));
             check("cancel a waiting query without stopping the running one", () -> cancelOther(e, false));
             check("cancel an idle query without stopping the running one", () -> cancelOther(e, true));
@@ -72,6 +74,35 @@ public class Concurrency {
             check("cancel and close an unread result", () -> limited(() -> cancelThenClose(e)));
         }
         System.exit(failed ? 1 : 0);
+    }
+
+    /** Cancel must fail with a clear message while a query runs, and do nothing between batches of rows. */
+    static void cancelUnsupported(Engines e) throws Exception {
+        try (Source s = new Source(e); DBCSession session = session(s.ds, DBeaverHarness.MONITOR)) {
+            DBCStatement st = execute(session, "SELECT * FROM wide_100k");
+            try (DBCResultSet rs = st.openResultSet()) {
+                expect(1, rs.nextRow() ? 1 : 0);
+                st.cancelBlock(DBeaverHarness.MONITOR, null);
+            }
+            st.close();
+
+            // Runs for some seconds
+            DBCStatement slow = session.prepareStatement(DBCStatementType.QUERY,
+                "WITH RECURSIVE t(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM t WHERE i<40000000) SELECT count(*) FROM t",
+                false, false, false);
+            Future<Boolean> run = POOL.submit(slow::executeStatement);
+            Thread.sleep(500);
+            try {
+                slow.cancelBlock(DBeaverHarness.MONITOR, null);
+                throw new IllegalStateException("no error for a query that goes on");
+            } catch (DBCFeatureNotSupportedException ex) {
+                System.out.println("  " + message(ex));
+            }
+            if (run.isDone()) throw new IllegalStateException("the query had already finished");
+            run.get(60, TimeUnit.SECONDS);
+            slow.close();
+            query(s.ds, QUERY, ROWS);
+        }
     }
 
     /** Cancels a query that would run for minutes; the connection must then be usable. */
