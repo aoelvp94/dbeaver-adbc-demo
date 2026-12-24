@@ -18,6 +18,7 @@ package org.jkiss.dbeaver.ext.adbc.model;
 
 import org.apache.arrow.adbc.core.AdbcConnection;
 import org.apache.arrow.adbc.core.AdbcException;
+import org.apache.arrow.adbc.core.AdbcStatusCode;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
@@ -57,6 +58,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     private static final Log log = Log.getLog(AdbcDataSource.class);
     private static final long LOCK_POLL_MS = 100;
+    private static final long CANCEL_WAIT_MS = 1000;
 
     /**
      * Native calls on the shared ADBC connection.
@@ -305,6 +307,47 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             } else if (unfinishedStatement != null && !unfinishedInterrupted && filter.test(unfinishedStatement)) {
                 unfinishedInterrupted = true;
                 unfinishedStatement.cancelNative();
+            }
+        }
+    }
+
+    /**
+     * Cancels matching statements for the user.
+     *
+     * @throws DBCFeatureNotSupportedException if the driver does not implement cancel, as for SQLite, and the query
+     *     still runs after a short wait. Without native cancel, a query stops only between batches of rows.
+     */
+    void cancel(@NotNull Predicate<AdbcStatement> filter) throws DBCException {
+        try {
+            cancelStatements(filter);
+        } catch (AdbcException e) {
+            if (e.getStatus() != AdbcStatusCode.NOT_IMPLEMENTED) {
+                throw new DBCException("Error cancelling ADBC statement", e);
+            }
+            if (runsAfterWait(filter)) {
+                throw new DBCFeatureNotSupportedException(
+                    "The ADBC driver of this connection cannot cancel a running query.\n\n"
+                        + "The query goes on until it finishes. Other queries on this connection wait for it.");
+            }
+        }
+    }
+
+    private boolean runsAfterWait(@NotNull Predicate<AdbcStatement> filter) {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CANCEL_WAIT_MS);
+        while (true) {
+            synchronized (statementLock) {
+                if (runningStatement == null || !filter.test(runningStatement)) {
+                    return false;
+                }
+            }
+            if (System.nanoTime() >= end) {
+                return true;
+            }
+            try {
+                Thread.sleep(LOCK_POLL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
             }
         }
     }

@@ -251,6 +251,8 @@ DuckDB's cancel stops whatever is running on the connection. The plugin used to 
 
 That is not always the query that made the current call. Before DuckDB starts a query or reads metadata, it computes the rest of an open result, and closing an unread result computes all of it. In the SQL editor, the metadata lookup often starts before the first row of a slow query is fetched, so cancelling that query has to interrupt the metadata call. DuckDB then stops the slow query, and the metadata read goes on. A query cancelled while DuckDB computes another query's result ends only after that result, because DuckDB cannot stop one without the other.
 
+The SQLite ADBC driver answers `NOT_IMPLEMENTED` to a cancel. A query that is still waiting for the connection can be cancelled, and reading rows stops at the next batch, but a running query goes on until it finishes. If it still runs one second after the cancel, the plugin shows a warning that says so. DBeaver also shows its own "Cancel operation timed out" in the editor.
+
 `local.bench.Concurrency` covers these cases and exits with status 1 on a failure. On macOS arm64, about a third of the DuckDB rounds failed before the change and none after it.
 
 ```
