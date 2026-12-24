@@ -66,6 +66,10 @@ public class Concurrency {
             check("cancel a running query", () -> cancelRunning(e));
             check("cancel a waiting query without stopping the running one", () -> cancelOther(e, false));
             check("cancel an idle query without stopping the running one", () -> cancelOther(e, true));
+            check("cancel a query while metadata waits for its result", () -> limited(() -> cancelUnread(e, false)));
+            check("cancel a query while another query waits for its result", () -> limited(() -> cancelUnread(e, true)));
+            check("cancel a query that waits for another one's result", () -> limited(() -> cancelWaitingForResult(e)));
+            check("cancel and close an unread result", () -> limited(() -> cancelThenClose(e)));
         }
         System.exit(failed ? 1 : 0);
     }
@@ -176,6 +180,107 @@ public class Concurrency {
                 other.close();
             }
             query(s.ds, QUERY, ROWS);
+        }
+    }
+
+    /**
+     * Cancels a slow query before its first row is fetched, while metadata or another query already uses the connection.
+     * DuckDB then computes the slow query's result first, in the thread of the other call. In DBeaver, the SQL editor's
+     * background metadata lookup often gets there first.
+     */
+    static void cancelUnread(Engines e, boolean query) throws Exception {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        try (Source s = new Source(e); DBCSession session = session(s.ds, monitor(cancelled))) {
+            DBCStatement st = execute(session, SLOW_QUERY);
+            DBCResultSet rs = st.openResultSet();
+            Future<?> other = POOL.submit(() -> {
+                if (query) {
+                    query(s.ds, QUERY, ROWS);
+                } else {
+                    metadata(s.ds);
+                }
+                return null;
+            });
+            Thread.sleep(500);
+            Future<?> fetch = POOL.submit(() -> {
+                try {
+                    return rs.nextRow();
+                } finally {
+                    rs.close();
+                    st.close();
+                }
+            });
+            Thread.sleep(300);
+            if (other.isDone() || fetch.isDone()) throw new IllegalStateException("the slow query did not run");
+            cancelled.set(true);
+            st.cancelBlock(DBeaverHarness.MONITOR, null);
+            try {
+                fetch.get(5, TimeUnit.SECONDS);
+                throw new IllegalStateException("the slow query finished");
+            } catch (ExecutionException ex) {
+                System.out.println("  slow query: " + message(ex));
+            }
+            other.get(5, TimeUnit.SECONDS);
+            query(s.ds, QUERY, ROWS);
+        }
+    }
+
+    /** Cancels a query that DuckDB has not started because it computes another query's result first. */
+    static void cancelWaitingForResult(Engines e) throws Exception {
+        AtomicBoolean slowCancelled = new AtomicBoolean();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        try (Source s = new Source(e);
+             DBCSession slowSession = session(s.ds, monitor(slowCancelled));
+             DBCSession session = session(s.ds, monitor(cancelled))) {
+            DBCStatement slow = execute(slowSession, SLOW_QUERY);
+            DBCResultSet rs = slow.openResultSet();
+            Future<?> waiting = POOL.submit(() -> execute(session, QUERY));
+            Thread.sleep(500);
+            cancelled.set(true);
+            ((AdbcSession) session).cancelBlock(DBeaverHarness.MONITOR, null);
+            Thread.sleep(1000);
+            // DuckDB cannot stop waiting without stopping the slow query, so the cancelled query ends after it
+            boolean stopped = waiting.isDone();
+            slowCancelled.set(true);
+            slow.cancelBlock(DBeaverHarness.MONITOR, null);
+            rs.close();
+            slow.close();
+            if (stopped) throw new IllegalStateException("the slow query was stopped too");
+            try {
+                waiting.get(5, TimeUnit.SECONDS);
+                throw new IllegalStateException("the cancelled query started");
+            } catch (ExecutionException ex) {
+                System.out.println("  waiting query: " + message(ex));
+            }
+            query(s.ds, QUERY, ROWS);
+        }
+    }
+
+    /** Closing an unread result makes DuckDB compute it, unless it is interrupted. */
+    static void cancelThenClose(Engines e) throws Exception {
+        for (boolean metadataFirst : new boolean[]{false, true}) {
+            try (Source s = new Source(e); DBCSession session = session(s.ds, DBeaverHarness.MONITOR)) {
+                DBCStatement st = execute(session, SLOW_QUERY);
+                DBCResultSet rs = st.openResultSet();
+                st.cancelBlock(DBeaverHarness.MONITOR, null);
+                if (metadataFirst) metadata(s.ds);
+                rs.close();
+                st.close();
+                metadata(s.ds);
+                query(s.ds, QUERY, ROWS);
+            }
+        }
+    }
+
+    /** Fails instead of waiting for minutes if a slow query is not stopped. */
+    static void limited(Task task) throws Exception {
+        try {
+            POOL.submit(() -> {
+                task.run();
+                return null;
+            }).get(15, TimeUnit.SECONDS);
+        } catch (TimeoutException ex) {
+            throw new IllegalStateException("the slow query was not stopped");
         }
     }
 

@@ -23,6 +23,7 @@ import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.data.DBDValueMeta;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
@@ -36,6 +37,8 @@ import java.util.List;
  * batch is converted to Java objects in one pass the first time a value of that column is read.
  */
 public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
+
+    private static final Log log = Log.getLog(AdbcResultSet.class);
 
     private final AdbcSession session;
     private final AdbcStatement statement;
@@ -145,7 +148,7 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
     private boolean loadNextBatch() throws DBCException {
         try {
-            if (!session.getDataSource().callExclusively(session.getProgressMonitor(), statement, adbc -> reader.loadNextBatch())) {
+            if (!session.getDataSource().fetchExclusively(statement, adbc -> reader.loadNextBatch())) {
                 return false;
             }
         } catch (DBCException e) {
@@ -190,8 +193,9 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
     @Override
     public void close() {
         try {
-            reader.close();
-        } catch (IOException ignored) {
+            session.getDataSource().closeResult(statement, reader);
+        } catch (Exception e) {
+            log.debug("Error closing Arrow reader", e);
         }
     }
 }
