@@ -101,7 +101,7 @@ public class AdbcTable implements DBSEntity {
             return cached;
         }
         try {
-            return getDataSource().callExclusively(monitor, null, adbc -> {
+            return getDataSource().callExclusively(monitor, adbc -> {
                 // Another thread may have read them while this one waited
                 List<AdbcTableColumn> result = columns;
                 if (result == null) {

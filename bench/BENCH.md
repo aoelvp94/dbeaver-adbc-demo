@@ -247,7 +247,9 @@ The plugin has one ADBC connection per data source. DuckDB fails with `connectio
 
 The plugin now uses the connection from one thread at a time, to start queries, fetch each batch of rows and read metadata. While DuckDB is computing the rows of a slow query, metadata and other queries on the same data source wait for it, and that wait can be cancelled.
 
-DuckDB's cancel stops whatever is running on the connection. The plugin used to pass on every cancel, so cancelling a query that was waiting, or one with a partly fetched result, also stopped the query running in another SQL editor. It now interrupts the driver only if the cancelled query is the one running.
+DuckDB's cancel stops whatever is running on the connection. The plugin used to pass on every cancel, so cancelling a query that was waiting, or one with a partly fetched result, also stopped the query running in another SQL editor. It now interrupts the driver only if the cancelled query is the one that would stop.
+
+That is not always the query that made the current call. Before DuckDB starts a query or reads metadata, it computes the rest of an open result, and closing an unread result computes all of it. In the SQL editor, the metadata lookup often starts before the first row of a slow query is fetched, so cancelling that query has to interrupt the metadata call. DuckDB then stops the slow query, and the metadata read goes on. A query cancelled while DuckDB computes another query's result ends only after that result, because DuckDB cannot stop one without the other.
 
 `local.bench.Concurrency` covers these cases and exits with status 1 on a failure. On macOS arm64, about a third of the DuckDB rounds failed before the change and none after it.
 

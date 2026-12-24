@@ -71,8 +71,13 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
     // Fair, so that a long fetch, which takes it once per batch, does not starve other threads
     private final ReentrantLock connectionLock = new ReentrantLock(true);
-    private final Object runningLock = new Object();
-    private AdbcStatement runningStatement;
+    // Guards changes of the three fields below, and cancelling
+    private final Object statementLock = new Object();
+    // Statement whose own query or fetch runs in the native call in progress
+    private volatile AdbcStatement runningStatement;
+    // Statement with an open result that the driver may not have computed completely
+    private volatile AdbcStatement unfinishedStatement;
+    private boolean unfinishedInterrupted;
     private final List<AdbcIsolatedContext> isolatedContexts = new CopyOnWriteArrayList<>();
     private AdbcNativeConnection connection;
     private AdbcDataSourceInfo info;
@@ -145,53 +150,161 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     /**
-     * Runs native calls that start a query, fetch rows or read metadata, one thread at a time. ADBC leaves it to the
-     * client to serialize access to a connection, and DuckDB fails with "connection has an open result" when two threads
-     * start work on it at once (for example, a query and the SQL editor's background metadata lookup).
+     * Reads metadata. Like all native calls that start work on the connection, this runs one thread at a time. ADBC
+     * leaves it to the client to serialize access to a connection, and DuckDB fails with "connection has an open result"
+     * when two threads start work on it at once (for example, a query and the SQL editor's background metadata lookup).
      * <p>
      * The lock covers only the calls themselves, never the lifetime of a result set: DBeaver reads metadata while a
-     * result set is still open. Waiting ends when the monitor is cancelled.
-     *
-     * @param statement statement that the calls work for, which {@link #cancelRunning} may interrupt; null for metadata
+     * result set is still open. DuckDB then computes the rest of that result first. Waiting for the lock ends when the
+     * monitor is cancelled.
      */
-    <T> T callExclusively(
-        @NotNull DBRProgressMonitor monitor,
-        @Nullable AdbcStatement statement,
-        @NotNull ConnectionCall<T> call
+    <T> T callExclusively(@NotNull DBRProgressMonitor monitor, @NotNull ConnectionCall<T> call) throws Exception {
+        lockConnection(monitor);
+        try {
+            T result = call.run(getAdbcConnection());
+            setStatements(null, null);
+            return result;
+        } finally {
+            connectionLock.unlock();
+        }
+    }
+
+    /**
+     * Starts the query of a statement, one thread at a time.
+     *
+     * @param prepare passes the query to the driver. DuckDB computes the rest of an open result here, so until this
+     *     returns, an interrupt stops the statement of that result and not this one.
+     */
+    <T> T executeExclusively(
+        @NotNull AdbcStatement statement,
+        @NotNull ConnectionCall<?> prepare,
+        @NotNull ConnectionCall<T> execute
     ) throws Exception {
+        lockConnection(statement.getSession().getProgressMonitor());
+        try {
+            prepare.run(getAdbcConnection());
+            setStatements(statement, null);
+            // A cancel that came before the line above did not interrupt anything for this statement
+            checkCancelled(statement);
+            T result = execute.run(getAdbcConnection());
+            setStatements(null, statement);
+            return result;
+        } finally {
+            setStatements(null, unfinishedStatement);
+            connectionLock.unlock();
+        }
+    }
+
+    /**
+     * Fetches rows of a statement, one thread at a time.
+     *
+     * @param fetch returns false if there are no more rows
+     */
+    boolean fetchExclusively(@NotNull AdbcStatement statement, @NotNull ConnectionCall<Boolean> fetch) throws Exception {
+        lockConnection(statement.getSession().getProgressMonitor());
+        try {
+            setStatements(statement, unfinishedStatement);
+            checkCancelled(statement);
+            boolean hasRows = false;
+            try {
+                hasRows = fetch.run(getAdbcConnection());
+            } finally {
+                if (!hasRows) { // no more rows, or failed or interrupted
+                    finished(statement);
+                }
+            }
+            return hasRows;
+        } finally {
+            setStatements(null, unfinishedStatement);
+            connectionLock.unlock();
+        }
+    }
+
+    /**
+     * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
+     * statement is cancelled, this interrupts it first.
+     */
+    void closeResult(@NotNull AdbcStatement statement, @NotNull AutoCloseable result) throws Exception {
+        boolean locked = false;
+        try {
+            if (statement.isCancelled()) {
+                interrupt(statement);
+                // Another call may be computing the result; it goes on with its own work once that stops
+                while (!locked && unfinishedStatement == statement) {
+                    locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            result.close();
+        } finally {
+            finished(statement);
+            if (locked) {
+                connectionLock.unlock();
+            }
+        }
+    }
+
+    private void lockConnection(@NotNull DBRProgressMonitor monitor) throws DBCException, InterruptedException {
         while (!connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS)) {
             if (monitor.isCanceled()) {
                 throw new DBCException("Cancelled while waiting for the ADBC connection");
             }
         }
-        try {
-            setRunningStatement(statement);
-            // A cancel that came before the line above found nothing to interrupt
-            if (statement != null && monitor.isCanceled()) {
-                throw new DBCException("Cancelled while waiting for the ADBC connection");
-            }
-            return call.run(getAdbcConnection());
-        } finally {
-            setRunningStatement(null);
-            connectionLock.unlock();
+    }
+
+    private static void checkCancelled(@NotNull AdbcStatement statement) throws DBCException {
+        if (statement.isCancelled()) {
+            throw new DBCException("Cancelled while waiting for the ADBC connection");
         }
     }
 
-    private void setRunningStatement(@Nullable AdbcStatement statement) {
-        synchronized (runningLock) {
-            runningStatement = statement;
+    private void setStatements(@Nullable AdbcStatement running, @Nullable AdbcStatement unfinished) {
+        synchronized (statementLock) {
+            runningStatement = running;
+            if (unfinishedStatement != unfinished) {
+                unfinishedStatement = unfinished;
+                unfinishedInterrupted = false;
+            }
+        }
+    }
+
+    private void finished(@NotNull AdbcStatement statement) {
+        synchronized (statementLock) {
+            if (unfinishedStatement == statement) {
+                unfinishedStatement = null;
+                unfinishedInterrupted = false;
+            }
+        }
+    }
+
+    private void interrupt(@NotNull AdbcStatement statement) {
+        try {
+            cancelStatements(s -> s == statement);
+        } catch (AdbcException e) {
+            log.debug("Error cancelling ADBC statement", e); // not all drivers implement it
         }
     }
 
     /**
      * Interrupts the native call in progress if it works for a matching statement. DuckDB interrupts whatever runs on
-     * the connection, so cancelling a statement that is waiting or idle would stop another one. Holding
-     * {@code runningLock} keeps the next call from starting before the interrupt is sent.
+     * the connection, so cancelling a statement that is waiting or idle must not reach the driver while another one
+     * runs. If no statement runs, a metadata read or the start of another query may be computing the unfinished result.
+     * Interrupting that stops the result only; the other call goes on, and a second interrupt could stop it, so each
+     * unfinished result gets one. DuckDB remembers an interrupt sent while the connection is idle. Holding
+     * {@code statementLock} keeps the next statement from starting before the interrupt is sent.
      */
-    void cancelRunning(@NotNull Predicate<AdbcStatement> filter) throws AdbcException {
-        synchronized (runningLock) {
-            if (runningStatement != null && filter.test(runningStatement)) {
-                runningStatement.cancelNative();
+    void cancelStatements(@NotNull Predicate<AdbcStatement> filter) throws AdbcException {
+        synchronized (statementLock) {
+            if (runningStatement != null) {
+                if (filter.test(runningStatement)) {
+                    runningStatement.cancelNative();
+                }
+            } else if (unfinishedStatement != null && !unfinishedInterrupted && filter.test(unfinishedStatement)) {
+                unfinishedInterrupted = true;
+                unfinishedStatement.cancelNative();
             }
         }
     }
@@ -330,7 +443,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             return cached;
         }
         try {
-            return callExclusively(monitor, null, adbc -> {
+            return callExclusively(monitor, adbc -> {
                 // Another thread may have read them while this one waited
                 List<AdbcCatalog> result = catalogs;
                 if (result == null) {

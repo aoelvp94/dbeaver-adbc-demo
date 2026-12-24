@@ -35,6 +35,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private final String query;
     // Read by the thread that cancels
     private volatile org.apache.arrow.adbc.core.AdbcStatement statement;
+    private volatile boolean cancelled;
     private QueryResult queryResult;
     private boolean resultSetOpened;
     private long offset;
@@ -57,9 +58,11 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     @Override
     public boolean executeStatement() throws DBCException {
         try {
-            return getSession().getDataSource().callExclusively(getSession().getProgressMonitor(), this, adbc -> {
+            return getSession().getDataSource().executeExclusively(this, adbc -> {
                 statement = adbc.createStatement();
                 statement.setSqlQuery(query);
+                return null;
+            }, adbc -> {
                 queryResult = statement.executeQuery();
                 return true;
             });
@@ -112,11 +115,16 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
 
     @Override
     public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBException {
+        cancelled = true;
         try {
-            getSession().getDataSource().cancelRunning(running -> running == this);
+            getSession().getDataSource().cancelStatements(statement -> statement == this);
         } catch (AdbcException e) {
             throw new DBCException("Error cancelling ADBC statement", e);
         }
+    }
+
+    boolean isCancelled() {
+        return cancelled || getSession().getProgressMonitor().isCanceled();
     }
 
     void cancelNative() throws AdbcException {
@@ -131,7 +139,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         try {
             // An opened result set owns the Arrow stream and closes it itself
             if (queryResult != null && !resultSetOpened) {
-                queryResult.close();
+                getSession().getDataSource().closeResult(this, queryResult);
             }
             if (statement != null) {
                 statement.close();
