@@ -21,6 +21,7 @@ import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.model.impl.AbstractSession;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.runtime.DBWorkbench;
 
 public class AdbcSession extends AbstractSession {
 
@@ -66,9 +67,10 @@ public class AdbcSession extends AbstractSession {
     @Override
     public void cancelBlock(@NotNull DBRProgressMonitor monitor, @Nullable Thread blockThread) throws DBCException {
         try {
-            dataSource.cancelStatements(statement -> statement.getSession() == this);
-        } catch (Exception e) {
-            throw new DBCException("Error cancelling ADBC operation", e);
+            dataSource.cancel(statement -> statement.getSession() == this);
+        } catch (DBCFeatureNotSupportedException e) {
+            // DBeaver would show only "Cancel error" for an exception
+            DBWorkbench.getPlatformUI().showWarningMessageBox("Query cannot be cancelled", e.getMessage());
         }
     }
 }
