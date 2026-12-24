@@ -119,6 +119,7 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 
 - No `.ui` connection wizard page; connections are opened with a connection string or driver properties.
 - No `DBSDataContainer`, so some data-editor actions that go through that interface are missing.
+- No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
 - A single shared native connection is reused rather than a pool per session.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The table editor lists DuckDB `ENUM` columns as `UTINYINT`; query results show the values as `VARCHAR`.
