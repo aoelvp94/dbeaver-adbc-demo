@@ -23,6 +23,7 @@ import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.data.DBDValueMeta;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
@@ -37,8 +38,10 @@ import java.util.List;
  */
 public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
-    private final DBCSession session;
-    private final DBCStatement statement;
+    private static final Log log = Log.getLog(AdbcResultSet.class);
+
+    private final AdbcSession session;
+    private final AdbcStatement statement;
     private final ArrowReader reader;
     private final long limit;
     private long toSkip;
@@ -50,8 +53,8 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
     private long fetched;
 
     AdbcResultSet(
-        @NotNull DBCSession session,
-        @NotNull DBCStatement statement,
+        @NotNull AdbcSession session,
+        @NotNull AdbcStatement statement,
         @NotNull ArrowReader reader,
         long offset,
         long limit
@@ -145,10 +148,12 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
     private boolean loadNextBatch() throws DBCException {
         try {
-            if (!reader.loadNextBatch()) {
+            if (!session.getDataSource().fetchExclusively(statement, adbc -> reader.loadNextBatch())) {
                 return false;
             }
-        } catch (IOException e) {
+        } catch (DBCException e) {
+            throw e;
+        } catch (Exception e) {
             throw new DBCException("Error reading Arrow batch", e);
         }
         vectors = root.getFieldVectors();
@@ -188,8 +193,9 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
     @Override
     public void close() {
         try {
-            reader.close();
-        } catch (IOException ignored) {
+            session.getDataSource().closeResult(statement, reader);
+        } catch (Exception e) {
+            log.debug("Error closing Arrow reader", e);
         }
     }
 }
