@@ -1,0 +1,63 @@
+# PostgreSQL, JDBC and ADBC plugin interleaved, macOS arm64 (Apple M4), 2026-12-25
+# java local.bench.PostgresBench <driver library> <adbc uri> <jdbc url> <shape> <rounds>; rounds 15 (wide_1m: 7); load average shown
+# run 1
+load { 34.45 34.27 37.70 }
+narrow_1m all jdbc    min=  468.5 p25=  516.9 med=  589.0
+narrow_1m all plugin  min=  477.9 p25=  546.1 med=  598.1
+narrow_1m all copy    min=  278.8 p25=  332.5 med=  369.6
+narrow_1m page jdbc   min=    0.7 p25=    1.1 med=    1.3
+narrow_1m page plugin min=    1.2 p25=    1.9 med=    2.1
+load { 30.55 33.41 37.25 }
+wide_100k all jdbc    min=  115.0 p25=  137.4 med=  168.4
+wide_100k all plugin  min=  166.7 p25=  203.6 med=  219.3
+wide_100k all copy    min=  119.4 p25=  141.0 med=  164.3
+wide_100k page jdbc   min=    0.6 p25=    0.9 med=    1.0
+wide_100k page plugin min=    1.5 p25=    2.1 med=    2.4
+load { 29.02 32.99 37.05 }
+wide_1m   all jdbc    min= 1985.0 p25= 2531.7 med= 2622.9
+wide_1m   all plugin  min= 3213.3 p25= 3233.0 med= 3354.4
+wide_1m   all copy    min= 1647.9 p25= 1928.6 med= 2055.1
+wide_1m   page jdbc   min=    1.8 p25=    2.3 med=    4.0
+wide_1m   page plugin min=    2.9 p25=    4.2 med=    7.9
+load { 22.68 30.16 35.61 }
+# run 2
+load { 23.58 30.09 35.52 }
+narrow_1m all jdbc    min=  527.3 p25=  696.7 med=  787.2
+narrow_1m all plugin  min=  541.1 p25=  689.5 med=  804.0
+narrow_1m all copy    min=  411.8 p25=  496.9 med=  583.5
+narrow_1m page jdbc   min=    0.6 p25=    1.2 med=    2.3
+narrow_1m page plugin min=    1.3 p25=    2.4 med=    4.3
+load { 24.75 29.51 35.03 }
+wide_100k all jdbc    min=  166.9 p25=  223.8 med=  249.1
+wide_100k all plugin  min=  181.8 p25=  279.6 med=  321.4
+wide_100k all copy    min=  164.6 p25=  203.4 med=  236.3
+wide_100k page jdbc   min=    0.8 p25=    1.2 med=    2.5
+wide_100k page plugin min=    1.7 p25=    3.1 med=    4.2
+load { 23.95 29.09 34.78 }
+wide_1m   all jdbc    min= 2307.4 p25= 3110.9 med= 3158.1
+wide_1m   all plugin  min= 3007.3 p25= 4367.4 med= 4893.4
+wide_1m   all copy    min= 1865.6 p25= 2339.1 med= 2714.2
+wide_1m   page jdbc   min=    1.5 p25=    3.2 med=    6.4
+wide_1m   page plugin min=    3.4 p25=    6.5 med=   10.0
+load { 22.63 26.83 33.12 }
+# run 3: driver builds compared, 7 rounds after 2 warmup rounds; load average 18.68 before, 8.09 after
+# wheel: adbc-driver-postgresql 1.13.0 from PyPI; own -O0 / -O3: apache-arrow-adbc-25 source, Apple clang 21, PostgreSQL 15 libpq
+# p25 wall, median wall, median CPU time of the reading thread (ms)
+narrow_1m all jdbc              271.1    298.8    140.6
+narrow_1m all plugin wheel      294.4    324.4    232.0
+narrow_1m all copy   wheel      173.0    174.4    167.6
+narrow_1m all plugin own -O0    302.0    313.6    231.9
+narrow_1m all plugin own -O3    221.6    271.7    141.3
+narrow_1m all copy   own -O3    180.9    182.9     99.8
+wide_100k all jdbc               94.2     97.0     78.6
+wide_100k all plugin wheel      127.0    130.5    110.7
+wide_100k all copy   wheel       84.4     93.9     91.4
+wide_100k all plugin own -O0    127.6    133.4    111.2
+wide_100k all plugin own -O3     70.9     79.9     58.5
+wide_100k all copy   own -O3     60.2     65.9     44.0
+wide_1m   all jdbc              999.6   1076.6    692.4
+wide_1m   all plugin wheel     1354.0   1406.3   1081.9
+wide_1m   all copy   wheel      884.3    954.3    855.8
+wide_1m   all plugin own -O0   1372.3   1431.2   1110.6
+wide_1m   all plugin own -O3    930.2    981.0    546.2
+wide_1m   all copy   own -O3    606.1    655.1    368.2
