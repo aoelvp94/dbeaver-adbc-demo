@@ -105,6 +105,45 @@ java -Xms2g -Xmx2g --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-ac
   -cp "out:$(cat cp-final.txt)" local.bench.Interleaved duckdb narrow_1m 15
 ```
 
+## PostgreSQL
+
+Measured on 2026-12-25 on the same Mac as above, with a local PostgreSQL 15.17 server (default settings), `adbc-driver-postgresql` 1.13.0 and pgjdbc 42.7.14. The tables have the same columns as the DuckDB ones. `local.bench.PostgresBench` runs all modes in one JVM in a rotating order, like `Interleaved`. Rounds: 15 (`wide_1m`: 7) after 3 unmeasured warmup rounds.
+
+Reading all rows, 25th percentile in ms (min in brackets):
+
+| shape | JDBC | plugin | plugin speedup | driver's `COPY` streaming (not used by the plugin) |
+|---|---|---|---|---|
+| narrow_1m | 516.9 (468.5) | 546.1 (477.9) | 0.95x | 332.5 (278.8) |
+| wide_100k | 137.4 (115.0) | 203.6 (166.7) | 0.67x | 141.0 (119.4) |
+| wide_1m | 2531.7 (1985.0) | 3233.0 (3213.3) | 0.78x | 1928.6 (1647.9) |
+
+The first 200 rows, as DBeaver's results grid asks for them (JDBC: `setMaxRows`; plugin: `LIMIT` around the query):
+
+| shape | JDBC | plugin |
+|---|---|---|
+| narrow_1m | 1.1 (0.7) | 1.9 (1.2) |
+| wide_100k | 0.9 (0.6) | 2.1 (1.5) |
+| wide_1m | 2.3 (1.8) | 4.2 (2.9) |
+
+- Unlike on DuckDB and SQLite, ADBC does not beat JDBC here. Reading all rows is level on numeric columns and slower on mixed ones.
+- `COPY` streaming is faster than the plugin's mode on every shape, but overlapping results on the shared connection break it or mix their rows, so the plugin turns it off. The driver then loads the whole result into memory before the first row. pgjdbc, as used here, does the same.
+- Opening a table takes a few milliseconds either way, whatever its size.
+- **The machine was busy**: the 1-minute load average was 22 to 35 on 10 cores. A second run right after was slower in every mode but gave the same picture (plugin speedup 1.01x, 0.80x and 0.71x). Compare the columns, not these times with the other tables on this page. The server ran on the same machine, so there is no network time.
+
+Raw output of both runs: `results/macos-arm64/postgres.txt`.
+
+Reproduce (from `bench/`, after `build.sh`). `setup` replaces the tables `narrow_1m`, `wide_1m` and `wide_100k`, so use a scratch database:
+
+```
+pg() {
+  java -Xms2g -Xmx2g --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED \
+    -cp "out:$(cat cp-final.txt)" local.bench.PostgresBench /path/to/libadbc_driver_postgresql.so \
+    postgresql://user@localhost:5432/scratch "jdbc:postgresql://localhost:5432/scratch?user=user" "$@"
+}
+pg setup
+pg narrow_1m 15
+```
+
 ## Reproduce
 
 ```
