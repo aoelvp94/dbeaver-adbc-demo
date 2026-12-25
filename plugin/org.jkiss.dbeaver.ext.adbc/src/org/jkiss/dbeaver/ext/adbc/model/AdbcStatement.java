@@ -28,9 +28,20 @@ import org.jkiss.dbeaver.model.impl.AbstractStatement;
 import org.jkiss.dbeaver.model.qm.QMUtils;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 
+import java.util.regex.Pattern;
+
 public class AdbcStatement extends AbstractStatement<AdbcSession> {
 
     private static final Log log = Log.getLog(AdbcStatement.class);
+
+    // Optional comments, then a keyword that starts a query
+    private static final Pattern SELECT_START = Pattern.compile(
+        "(?:\\s|--[^\\n]*\\n|/\\*(?:[^*]|\\*(?!/))*+\\*/)*+(?:SELECT|WITH|VALUES|TABLE)\\b.*",
+        Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    // Not allowed in a subquery, or several statements. May also match in a string or a name; the query then runs as is
+    private static final Pattern NOT_IN_SUBQUERY = Pattern.compile(
+        ";|\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
 
     private final String query;
     // Read by the thread that cancels
@@ -60,7 +71,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         try {
             return getSession().getDataSource().executeExclusively(this, adbc -> {
                 statement = getSession().getDataSource().createNativeStatement();
-                statement.setSqlQuery(query);
+                statement.setSqlQuery(getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit) : query);
                 return null;
             }, adbc -> {
                 queryResult = statement.executeQuery();
@@ -71,6 +82,23 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         } catch (Exception e) {
             throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
         }
+    }
+
+    /**
+     * Adds the row limit to a query, for a driver that would read all rows before it returns the first one. The
+     * offset stays with {@link AdbcResultSet}. A query that may not work as a subquery is returned unchanged.
+     */
+    @NotNull
+    static String limitRows(@NotNull String query, long offset, long limit) {
+        if (limit <= 0) {
+            return query;
+        }
+        String body = QUERY_END.matcher(query).replaceFirst("");
+        if (!SELECT_START.matcher(body).matches() || NOT_IN_SUBQUERY.matcher(body).find()) {
+            return query;
+        }
+        // The line break ends a trailing comment
+        return "SELECT * FROM (" + body + "\n) q LIMIT " + (Math.max(offset, 0) + limit);
     }
 
     @Nullable
