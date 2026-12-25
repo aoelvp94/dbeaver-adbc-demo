@@ -87,6 +87,13 @@ public final class AdbcNativeConnection implements AutoCloseable {
     }
 
     /**
+     * True if the driver reads whole results into memory, so that a row limit has to be part of the query.
+     */
+    public boolean isResultBuffered() {
+        return postgresql;
+    }
+
+    /**
      * Creates a statement whose result stays valid while other statements run on the connection.
      */
     public AdbcStatement createStatement() throws AdbcException {

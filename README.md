@@ -56,7 +56,7 @@ Use `adbc_custom` with the library from the [`adbc-driver-postgresql`](https://p
 ./dbeaver -con "driver=adbc_custom|name=PostgreSQL via ADBC|database=postgresql://user@host:5432/db|prop.adbc.driver=/path/to/libadbc_driver_postgresql.so|connect=true|openConsole=true"
 ```
 
-The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore sets `adbc.postgresql.use_copy` to `false`. This also makes `SHOW` and `EXPLAIN` work, but the driver reads the whole result into memory before the first row appears, so use `LIMIT` on large tables. `local.bench.Postgres <driver library> <uri>` checks this.
+The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore sets `adbc.postgresql.use_copy` to `false`. This also makes `SHOW` and `EXPLAIN` work, but the driver then reads the whole result into memory before the first row appears. When DBeaver asks for a page of rows (200 by default), the plugin therefore runs a plain query as `SELECT * FROM (...) q LIMIT n`. Exports, and queries that contain words like `INSERT`, `UPDATE` or `INTO` (even in a string or a name), still read everything first. `local.bench.Postgres <driver library> <uri>` checks this.
 
 ### macOS (Apple Silicon)
 
