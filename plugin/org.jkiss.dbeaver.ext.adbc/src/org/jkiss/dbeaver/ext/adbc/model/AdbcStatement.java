@@ -59,7 +59,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     public boolean executeStatement() throws DBCException {
         try {
             return getSession().getDataSource().executeExclusively(this, adbc -> {
-                statement = adbc.createStatement();
+                statement = getSession().getDataSource().createNativeStatement();
                 statement.setSqlQuery(query);
                 return null;
             }, adbc -> {

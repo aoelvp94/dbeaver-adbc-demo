@@ -151,6 +151,14 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return connection.getConnection();
     }
 
+    @NotNull
+    org.apache.arrow.adbc.core.AdbcStatement createNativeStatement() throws DBCException, AdbcException {
+        if (connection == null) {
+            throw new DBCException("ADBC connection is closed");
+        }
+        return connection.createStatement();
+    }
+
     /**
      * Reads metadata. Like all native calls that start work on the connection, this runs one thread at a time. ADBC
      * leaves it to the client to serialize access to a connection, and DuckDB fails with "connection has an open result"
