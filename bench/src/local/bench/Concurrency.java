@@ -62,6 +62,12 @@ public class Concurrency {
                 query(s.ds, QUERY, ROWS);
             }
         });
+        check("overlapping results keep their own rows", () -> {
+            try (Source s = new Source(e)) {
+                overlap(s.ds, e.name().equals("duckdb") ? "SELECT %si FROM range(1, 300001) t(i) ORDER BY i"
+                    : "WITH RECURSIVE t(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM t WHERE i<300000) SELECT %si FROM t");
+            }
+        });
         if (e.name().equals("sqlite")) { // its ADBC driver does not implement cancel
             check("say that a running query cannot be cancelled", () -> cancelUnsupported(e));
         } else {
@@ -74,6 +80,36 @@ public class Concurrency {
             check("cancel and close an unread result", () -> limited(() -> cancelThenClose(e)));
         }
         System.exit(failed ? 1 : 0);
+    }
+
+    /**
+     * Reads a result while other queries with the same column type start, and checks every value: a driver that streams
+     * one result at a time can return the rows of another query without an error.
+     *
+     * @param sql returns 1, 2, ... 300000 in its first column, or the negative values if %s is a minus sign
+     */
+    static void overlap(AdbcDataSource ds, String sql) throws Exception {
+        try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+            DBCStatement st = execute(session, sql.formatted(""));
+            try (DBCResultSet rs = st.openResultSet()) {
+                int row = 0, wrong = 0;
+                while (rs.nextRow()) {
+                    if (((Number) rs.getAttributeValue(0)).longValue() != ++row) wrong++;
+                    if (row == 10 || row == 100000) {
+                        DBCStatement other = execute(session, sql.formatted("-"));
+                        try (DBCResultSet otherRs = other.openResultSet()) {
+                            for (int i = 1; i <= 3000 && otherRs.nextRow(); i++) {
+                                if (((Number) otherRs.getAttributeValue(0)).longValue() != -i) wrong++;
+                            }
+                        }
+                        other.close();
+                    }
+                }
+                if (wrong > 0) throw new IllegalStateException(wrong + " wrong values");
+                expect(300000, row);
+            }
+            st.close();
+        }
     }
 
     /** Cancel must fail with a clear message while a query runs, and do nothing between batches of rows. */

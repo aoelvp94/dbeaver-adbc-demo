@@ -19,6 +19,8 @@ package org.jkiss.dbeaver.ext.adbc.arrow;
 import org.apache.arrow.adbc.core.AdbcConnection;
 import org.apache.arrow.adbc.core.AdbcDatabase;
 import org.apache.arrow.adbc.core.AdbcException;
+import org.apache.arrow.adbc.core.AdbcStatement;
+import org.apache.arrow.adbc.core.TypedKey;
 import org.apache.arrow.adbc.driver.jni.JniDriver;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
@@ -34,14 +36,23 @@ public final class AdbcNativeConnection implements AutoCloseable {
     public static final String OPTION_DRIVER = "jni.driver";
     public static final String OPTION_ENTRYPOINT = "entrypoint";
 
+    /**
+     * Statement option of the PostgreSQL driver. By default it streams results with COPY, but PostgreSQL allows one COPY
+     * at a time per connection: a second query breaks the first result, or its rows end up in it without an error.
+     * COPY also rejects SHOW and EXPLAIN. Without it, the driver reads the whole result into memory first.
+     */
+    private static final TypedKey<String> POSTGRESQL_USE_COPY = new TypedKey<>("adbc.postgresql.use_copy", String.class);
+
     private final BufferAllocator allocator;
     private final AdbcDatabase database;
     private final AdbcConnection connection;
+    private final boolean postgresql;
 
     private AdbcNativeConnection(BufferAllocator allocator, AdbcDatabase database, AdbcConnection connection) {
         this.allocator = allocator;
         this.database = database;
         this.connection = connection;
+        this.postgresql = supportsUseCopy(connection);
     }
 
     /**
@@ -73,6 +84,36 @@ public final class AdbcNativeConnection implements AutoCloseable {
 
     public AdbcConnection getConnection() {
         return connection;
+    }
+
+    /**
+     * Creates a statement whose result stays valid while other statements run on the connection.
+     */
+    public AdbcStatement createStatement() throws AdbcException {
+        AdbcStatement statement = connection.createStatement();
+        if (postgresql) {
+            try {
+                statement.setOption(POSTGRESQL_USE_COPY, "false");
+            } catch (AdbcException | RuntimeException e) {
+                closeQuietly(statement);
+                throw e;
+            }
+        }
+        return statement;
+    }
+
+    /** Only the PostgreSQL driver knows the option; the others reject it. */
+    private static boolean supportsUseCopy(AdbcConnection connection) {
+        AdbcStatement statement = null;
+        try {
+            statement = connection.createStatement();
+            statement.setOption(POSTGRESQL_USE_COPY, "false");
+            return true;
+        } catch (AdbcException | RuntimeException e) {
+            return false;
+        } finally {
+            closeQuietly(statement);
+        }
     }
 
     @Override
