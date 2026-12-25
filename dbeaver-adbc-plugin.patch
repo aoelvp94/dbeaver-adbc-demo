@@ -276,10 +276,10 @@ index 0000000..6d3399d
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..b4db4c6
+index 0000000..1e3199f
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,171 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -306,7 +306,10 @@ index 0000000..b4db4c6
 +import org.apache.arrow.adbc.driver.jni.JniDriver;
 +import org.apache.arrow.memory.BufferAllocator;
 +import org.apache.arrow.memory.RootAllocator;
++import org.apache.arrow.vector.BigIntVector;
++import org.apache.arrow.vector.ipc.ArrowReader;
 +
++import java.io.IOException;
 +import java.util.HashMap;
 +import java.util.Map;
 +
@@ -389,6 +392,27 @@ index 0000000..b4db4c6
 +            }
 +        }
 +        return statement;
++    }
++
++    /**
++     * The number of decimals in PostgreSQL money values. It depends on the server's {@code lc_monetary} setting, which a
++     * session can change.
++     */
++    public int readMoneyScale() throws AdbcException, IOException {
++        try (AdbcStatement statement = createStatement()) {
++            statement.setSqlQuery("SELECT 1::money");
++            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
++                ArrowReader reader = result.getReader();
++                if (!reader.loadNextBatch() || !(reader.getVectorSchemaRoot().getVector(0) instanceof BigIntVector one)) {
++                    throw new IOException("Cannot read the number of decimals of the money type");
++                }
++                return Long.toString(one.get(0)).length() - 1;
++            }
++        } catch (AdbcException | IOException | RuntimeException e) {
++            throw e;
++        } catch (Exception e) {
++            throw new IOException(e);
++        }
 +    }
 +
 +    /** Only the PostgreSQL driver knows the option; the others reject it. */
@@ -578,10 +602,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..81bd47d
+index 0000000..490e056
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,353 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -651,7 +675,9 @@ index 0000000..81bd47d
 +            ArrowColumnReader values = reader(dictionary.getVector(), dictionaries);
 +            return row -> vector.isNull(row) ? null : values.read((int) indices.getValueAsLong(row));
 +        }
-+        ArrowColumnReader raw = rawReader(vector, dictionaries);
++        ArrowColumnReader arrow = rawReader(vector, dictionaries);
++        ArrowColumnReader postgres = PostgresTypes.reader(vector.getField(), arrow);
++        ArrowColumnReader raw = postgres == null ? arrow : postgres;
 +        return row -> vector.isNull(row) ? null : raw.read(row);
 +    }
 +
@@ -886,6 +912,12 @@ index 0000000..81bd47d
 +
 +    public static ArrowColumnType columnType(Field field) {
 +        ArrowType type = field.getType();
++        String postgresType = PostgresTypes.textType(field);
++        if (postgresType != null) {
++            return simple(postgresType, Types.OTHER, "STRING");
++        } else if (type instanceof ArrowType.Int && PostgresTypes.isMoney(field)) {
++            return simple("money", Types.DECIMAL, "NUMERIC");
++        }
 +        return switch (type.getTypeID()) {
 +            case Bool -> simple("BOOLEAN", Types.BOOLEAN, "BOOLEAN");
 +            case Int -> {
@@ -980,6 +1012,341 @@ index 0000000..57f832c
 +            return list.stream().map(NestedMap::format).collect(Collectors.joining(", ", "[", "]"));
 +        }
 +        return String.valueOf(value);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/PostgresTypes.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/PostgresTypes.java
+new file mode 100644
+index 0000000..71ee991
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/PostgresTypes.java
+@@ -0,0 +1,329 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.vector.types.pojo.ArrowType;
++import org.apache.arrow.vector.types.pojo.Field;
++
++import java.math.BigDecimal;
++import java.math.BigInteger;
++import java.net.InetAddress;
++import java.net.UnknownHostException;
++import java.nio.ByteBuffer;
++import java.nio.charset.StandardCharsets;
++import java.time.LocalDate;
++import java.time.LocalDateTime;
++import java.time.ZoneOffset;
++import java.time.chrono.IsoEra;
++import java.time.temporal.ChronoField;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.HexFormat;
++import java.util.List;
++import java.util.Locale;
++import java.util.UUID;
++
++/**
++ * PostgreSQL types that have no Arrow equivalent. The PostgreSQL driver returns them in the server's binary format, with
++ * the type name in the field metadata. They are converted to the text the server itself would show with
++ * {@code DateStyle=ISO} and {@code TimeZone=UTC}.
++ */
++public final class PostgresTypes {
++
++    private static final String TYPE_KEY = "POSTGRESQL:type";
++    private static final String MONEY = "money";
++
++    private static final int RANGE_EMPTY = 0x01;
++    private static final int RANGE_LOWER_INCLUSIVE = 0x02;
++    private static final int RANGE_UPPER_INCLUSIVE = 0x04;
++    private static final int RANGE_LOWER_INFINITE = 0x08;
++    private static final int RANGE_UPPER_INFINITE = 0x10;
++
++    private static final long EPOCH_DAY = LocalDate.of(2000, 1, 1).toEpochDay();
++    private static final long EPOCH_SECOND = EPOCH_DAY * 86_400;
++
++    /** Converts one value, from the buffer's position up to its limit. */
++    @FunctionalInterface
++    private interface Decoder {
++        String decode(ByteBuffer value);
++    }
++
++    private PostgresTypes() {
++    }
++
++    /** The type name if values of the field are converted to text here, or null. */
++    static String textType(Field field) {
++        String type = typeName(field);
++        return isBinary(field) && decoder(type) != null ? type : null;
++    }
++
++    /** A reader that converts the values of {@code raw}, or null if the type is not converted. */
++    static ArrowColumnReader reader(Field field, ArrowColumnReader raw) {
++        Decoder decoder = isBinary(field) ? decoder(typeName(field)) : null;
++        if (decoder == null) {
++            return null;
++        }
++        return row -> raw.read(row) instanceof byte[] value ? text(decoder, value) : null;
++    }
++
++    private static String text(Decoder decoder, byte[] value) {
++        try {
++            return decoder.decode(ByteBuffer.wrap(value));
++        } catch (RuntimeException e) {
++            // Not the expected format: show the bytes, as the server does for bytea
++            return "\\x" + HexFormat.of().formatHex(value);
++        }
++    }
++
++    private static boolean isBinary(Field field) {
++        return field.getType() instanceof ArrowType.Binary || field.getType() instanceof ArrowType.FixedSizeBinary;
++    }
++
++    private static String typeName(Field field) {
++        String type = field.getMetadata() == null ? null : field.getMetadata().get(TYPE_KEY);
++        if (type == null) {
++            return null;
++        }
++        // The driver does not know the names of the built-in range types
++        return switch (type) {
++            case "unnamed<oid:3904>" -> "int4range";
++            case "unnamed<oid:3906>" -> "numrange";
++            case "unnamed<oid:3908>" -> "tsrange";
++            case "unnamed<oid:3910>" -> "tstzrange";
++            case "unnamed<oid:3912>" -> "daterange";
++            case "unnamed<oid:3926>" -> "int8range";
++            default -> type;
++        };
++    }
++
++    private static Decoder decoder(String type) {
++        if (type == null) {
++            return null;
++        }
++        return switch (type) {
++            case "uuid" -> v -> new UUID(v.getLong(), v.getLong()).toString();
++            case "inet", "cidr" -> PostgresTypes::inet;
++            case "macaddr", "macaddr8" -> v -> HexFormat.ofDelimiter(":").formatHex(bytes(v, v.remaining()));
++            case "xml" -> v -> new String(bytes(v, v.remaining()), StandardCharsets.UTF_8);
++            case "bit", "varbit" -> PostgresTypes::bits;
++            case "timetz" -> v -> time(v.getLong()) + offset(-v.getInt());
++            case "int4range", "int8range", "numrange", "tsrange", "tstzrange", "daterange" -> v -> range(v, bound(type));
++            case "int4multirange", "int8multirange", "nummultirange", "tsmultirange", "tstzmultirange", "datemultirange" ->
++                v -> multirange(v, bound(type.replace("multi", "")));
++            default -> null;
++        };
++    }
++
++    private static Decoder bound(String rangeType) {
++        return switch (rangeType) {
++            case "int4range" -> v -> Integer.toString(v.getInt());
++            case "int8range" -> v -> Long.toString(v.getLong());
++            case "numrange" -> PostgresTypes::numeric;
++            case "tsrange" -> v -> timestamp(v.getLong(), "");
++            case "tstzrange" -> v -> timestamp(v.getLong(), "+00");
++            default -> v -> date(v.getInt());
++        };
++    }
++
++    private static byte[] bytes(ByteBuffer value, int length) {
++        byte[] result = new byte[length];
++        value.get(result);
++        return result;
++    }
++
++    private static String inet(ByteBuffer value) {
++        value.get(); // Address family; the length says the same
++        int prefix = value.get() & 0xFF;
++        boolean cidr = value.get() != 0;
++        byte[] address = bytes(value, value.get() & 0xFF);
++        String text = address.length == 4 ? ipv4(address, 0) : ipv6(address);
++        return cidr || prefix != address.length * 8 ? text + "/" + prefix : text;
++    }
++
++    private static String ipv4(byte[] address, int start) {
++        try {
++            return InetAddress.getByAddress(Arrays.copyOfRange(address, start, start + 4)).getHostAddress();
++        } catch (UnknownHostException e) {
++            throw new IllegalArgumentException(e);
++        }
++    }
++
++    /** Replaces the longest run of zero groups with "::", and shows an embedded IPv4 address as such. */
++    private static String ipv6(byte[] address) {
++        ByteBuffer buffer = ByteBuffer.wrap(address);
++        int[] groups = new int[8];
++        for (int i = 0; i < 8; i++) {
++            groups[i] = buffer.getShort() & 0xFFFF;
++        }
++        int zeros = -1;
++        int length = 1; // A single zero group stays
++        for (int i = 0; i < 8; i++) {
++            int end = i;
++            while (end < 8 && groups[end] == 0) {
++                end++;
++            }
++            if (end - i > length) {
++                zeros = i;
++                length = end - i;
++            }
++            i = Math.max(i, end);
++        }
++        boolean ipv4 = zeros == 0 && (length == 6 || length == 5 && groups[5] == 0xFFFF);
++        StringBuilder text = new StringBuilder();
++        for (int i = 0; i < 8; i++) {
++            if (i == zeros) {
++                text.append("::");
++                i += length - 1;
++                continue;
++            }
++            if (!text.isEmpty() && text.charAt(text.length() - 1) != ':') {
++                text.append(':');
++            }
++            if (i == 6 && ipv4) {
++                return text.append(ipv4(address, 12)).toString();
++            }
++            text.append(Integer.toHexString(groups[i]));
++        }
++        return text.toString();
++    }
++
++    private static String bits(ByteBuffer value) {
++        int length = value.getInt();
++        StringBuilder text = new StringBuilder(length);
++        for (int i = 0; i < length; i++) {
++            text.append((value.get(value.position() + i / 8) >> (7 - i % 8) & 1) == 0 ? '0' : '1');
++        }
++        return text.toString();
++    }
++
++    private static String multirange(ByteBuffer value, Decoder bound) {
++        List<String> ranges = new ArrayList<>();
++        for (int i = value.getInt(); i > 0; i--) {
++            ranges.add(range(next(value), bound));
++        }
++        return "{" + String.join(",", ranges) + "}";
++    }
++
++    private static String range(ByteBuffer value, Decoder bound) {
++        int flags = value.get();
++        if ((flags & RANGE_EMPTY) != 0) {
++            return "empty";
++        }
++        String lower = (flags & RANGE_LOWER_INFINITE) != 0 ? "" : quote(bound.decode(next(value)));
++        String upper = (flags & RANGE_UPPER_INFINITE) != 0 ? "" : quote(bound.decode(next(value)));
++        return ((flags & RANGE_LOWER_INCLUSIVE) != 0 ? "[" : "(") + lower + "," + upper
++            + ((flags & RANGE_UPPER_INCLUSIVE) != 0 ? "]" : ")");
++    }
++
++    // Of the bounds above, only timestamps and dates before Christ contain a character that needs quotes: a space
++    private static String quote(String bound) {
++        return bound.indexOf(' ') < 0 ? bound : '"' + bound + '"';
++    }
++
++    /** The next value, which follows its length. */
++    private static ByteBuffer next(ByteBuffer value) {
++        int length = value.getInt();
++        ByteBuffer result = value.slice(value.position(), length);
++        value.position(value.position() + length);
++        return result;
++    }
++
++    /** Digits in base 10,000, the first one worth 10,000 to the power of {@code weight}. */
++    private static String numeric(ByteBuffer value) {
++        int digits = value.getShort();
++        int weight = value.getShort();
++        int sign = value.getShort() & 0xFFFF;
++        int scale = value.getShort();
++        switch (sign) {
++            case 0xC000:
++                return "NaN";
++            case 0xD000:
++                return "Infinity";
++            case 0xF000:
++                return "-Infinity";
++            default:
++                break;
++        }
++        BigInteger number = BigInteger.ZERO;
++        for (int i = 0; i < digits; i++) {
++            number = number.multiply(BigInteger.valueOf(10_000)).add(BigInteger.valueOf(value.getShort()));
++        }
++        BigDecimal result = new BigDecimal(number, 4 * (digits - 1 - weight)).setScale(scale);
++        return (sign == 0x4000 ? result.negate() : result).toPlainString();
++    }
++
++    private static String date(int day) {
++        if (day == Integer.MAX_VALUE || day == Integer.MIN_VALUE) {
++            return day > 0 ? "infinity" : "-infinity";
++        }
++        LocalDate date = LocalDate.ofEpochDay(EPOCH_DAY + day);
++        return day(date) + era(date);
++    }
++
++    private static String timestamp(long micros, String zone) {
++        if (micros == Long.MAX_VALUE || micros == Long.MIN_VALUE) {
++            return micros > 0 ? "infinity" : "-infinity";
++        }
++        LocalDateTime timestamp = LocalDateTime.ofEpochSecond(EPOCH_SECOND + Math.floorDiv(micros, 1_000_000L), 0, ZoneOffset.UTC);
++        LocalDate date = timestamp.toLocalDate();
++        long time = timestamp.toLocalTime().toSecondOfDay() * 1_000_000L + Math.floorMod(micros, 1_000_000L);
++        return day(date) + " " + time(time) + zone + era(date);
++    }
++
++    private static String day(LocalDate date) {
++        return String.format(Locale.ROOT, "%04d-%02d-%02d", date.get(ChronoField.YEAR_OF_ERA), date.getMonthValue(), date.getDayOfMonth());
++    }
++
++    private static String era(LocalDate date) {
++        return date.getEra() == IsoEra.BCE ? " BC" : "";
++    }
++
++    /** Not a LocalTime, because 24:00:00 is valid. */
++    private static String time(long micros) {
++        long seconds = micros / 1_000_000;
++        String text = String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
++        long fraction = micros % 1_000_000;
++        return fraction == 0 ? text : text + String.format(Locale.ROOT, ".%06d", fraction).replaceFirst("0+$", "");
++    }
++
++    private static String offset(int seconds) {
++        int absolute = Math.abs(seconds);
++        String text = String.format(Locale.ROOT, "%s%02d", seconds < 0 ? "-" : "+", absolute / 3600);
++        if (absolute % 3600 != 0) {
++            text += String.format(Locale.ROOT, ":%02d", absolute / 60 % 60);
++        }
++        return absolute % 60 == 0 ? text : text + String.format(Locale.ROOT, ":%02d", absolute % 60);
++    }
++
++    /** True for money and arrays of it, which the driver returns as whole numbers without the number of decimals. */
++    public static boolean isMoney(Field field) {
++        String type = typeName(field);
++        return MONEY.equals(type) || ("_" + MONEY).equals(type);
++    }
++
++    /** Applies the number of decimals to a money value or to each element of an array. */
++    public static Object money(Object value, int scale) {
++        if (value instanceof Long number) {
++            return BigDecimal.valueOf(number, scale);
++        } else if (value instanceof List<?> list) {
++            List<Object> result = new ArrayList<>(list.size());
++            list.forEach(item -> result.add(money(item, scale)));
++            return result;
++        }
++        return value;
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java
@@ -1535,10 +1902,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..d10cda8
+index 0000000..2d8156a
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,562 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1585,6 +1952,7 @@ index 0000000..d10cda8
 +import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 +import org.jkiss.utils.CommonUtils;
 +
++import java.io.IOException;
 +import java.util.*;
 +import java.util.concurrent.CopyOnWriteArrayList;
 +import java.util.concurrent.TimeUnit;
@@ -1694,6 +2062,10 @@ index 0000000..d10cda8
 +
 +    boolean isResultBuffered() {
 +        return connection != null && connection.isResultBuffered();
++    }
++
++    int readMoneyScale() throws AdbcException, IOException {
++        return connection.readMoneyScale();
 +    }
 +
 +    @NotNull
@@ -2330,10 +2702,10 @@ index 0000000..0323bd3
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
 new file mode 100644
-index 0000000..4729446
+index 0000000..d4ad7ef
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,210 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2363,6 +2735,7 @@ index 0000000..4729446
 +import org.jkiss.dbeaver.model.data.DBDValueMeta;
 +import org.jkiss.dbeaver.model.exec.*;
 +import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
++import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 +
 +import java.io.IOException;
 +import java.util.ArrayList;
@@ -2380,6 +2753,7 @@ index 0000000..4729446
 +    private final AdbcStatement statement;
 +    private final ArrowReader reader;
 +    private final long limit;
++    private final int moneyScale;
 +    private long toSkip;
 +    private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
 +    private List<FieldVector> vectors;
@@ -2393,13 +2767,15 @@ index 0000000..4729446
 +        @NotNull AdbcStatement statement,
 +        @NotNull ArrowReader reader,
 +        long offset,
-+        long limit
++        long limit,
++        int moneyScale
 +    ) throws DBCException {
 +        this.session = session;
 +        this.statement = statement;
 +        this.reader = reader;
 +        this.toSkip = offset;
 +        this.limit = limit;
++        this.moneyScale = moneyScale;
 +        try {
 +            this.root = reader.getVectorSchemaRoot();
 +        } catch (IOException e) {
@@ -2433,6 +2809,11 @@ index 0000000..4729446
 +        Object[] values = columns[index];
 +        if (values == null) {
 +            values = columns[index] = ArrowValues.readColumn(vectors.get(index), root.getRowCount(), reader);
++            if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
++                for (int row = 0; row < values.length; row++) {
++                    values[row] = PostgresTypes.money(values[row], moneyScale);
++                }
++            }
 +        }
 +        return values[batchRow];
 +    }
@@ -2726,10 +3107,10 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..b1619d9
+index 0000000..f0b5806
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,185 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2754,6 +3135,7 @@ index 0000000..b1619d9
 +import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
 +import org.jkiss.dbeaver.Log;
++import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 +import org.jkiss.dbeaver.model.exec.DBCException;
 +import org.jkiss.dbeaver.model.exec.DBCResultSet;
 +import org.jkiss.dbeaver.model.impl.AbstractStatement;
@@ -2783,6 +3165,7 @@ index 0000000..b1619d9
 +    private boolean resultSetOpened;
 +    private long offset;
 +    private long limit;
++    private int moneyScale;
 +
 +    AdbcStatement(@NotNull AdbcSession session, @NotNull String query) {
 +        super(session);
@@ -2807,6 +3190,10 @@ index 0000000..b1619d9
 +                return null;
 +            }, adbc -> {
 +                queryResult = statement.executeQuery();
++                if (getSession().getDataSource().isResultBuffered()
++                    && queryResult.getReader().getVectorSchemaRoot().getSchema().getFields().stream().anyMatch(PostgresTypes::isMoney)) {
++                    moneyScale = getSession().getDataSource().readMoneyScale();
++                }
 +                return true;
 +            });
 +        } catch (DBCException e) {
@@ -2840,7 +3227,7 @@ index 0000000..b1619d9
 +            return null;
 +        }
 +        resultSetOpened = true;
-+        return new AdbcResultSet(getSession(), this, queryResult.getReader(), offset, limit);
++        return new AdbcResultSet(getSession(), this, queryResult.getReader(), offset, limit, moneyScale);
 +    }
 +
 +    @Override

@@ -44,6 +44,7 @@ import org.jkiss.dbeaver.model.struct.DBSObject;
 import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.utils.CommonUtils;
 
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -153,6 +154,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     boolean isResultBuffered() {
         return connection != null && connection.isResultBuffered();
+    }
+
+    int readMoneyScale() throws AdbcException, IOException {
+        return connection.readMoneyScale();
     }
 
     @NotNull

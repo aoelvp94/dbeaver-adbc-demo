@@ -27,6 +27,7 @@ import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.data.DBDValueMeta;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
+import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -44,6 +45,7 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
     private final AdbcStatement statement;
     private final ArrowReader reader;
     private final long limit;
+    private final int moneyScale;
     private long toSkip;
     private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
     private List<FieldVector> vectors;
@@ -57,13 +59,15 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         @NotNull AdbcStatement statement,
         @NotNull ArrowReader reader,
         long offset,
-        long limit
+        long limit,
+        int moneyScale
     ) throws DBCException {
         this.session = session;
         this.statement = statement;
         this.reader = reader;
         this.toSkip = offset;
         this.limit = limit;
+        this.moneyScale = moneyScale;
         try {
             this.root = reader.getVectorSchemaRoot();
         } catch (IOException e) {
@@ -97,6 +101,11 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         Object[] values = columns[index];
         if (values == null) {
             values = columns[index] = ArrowValues.readColumn(vectors.get(index), root.getRowCount(), reader);
+            if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
+                for (int row = 0; row < values.length; row++) {
+                    values[row] = PostgresTypes.money(values[row], moneyScale);
+                }
+            }
         }
         return values[batchRow];
     }

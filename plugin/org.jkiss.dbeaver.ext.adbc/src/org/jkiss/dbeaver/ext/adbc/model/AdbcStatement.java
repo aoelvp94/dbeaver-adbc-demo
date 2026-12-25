@@ -22,6 +22,7 @@ import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
+import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 import org.jkiss.dbeaver.model.exec.DBCException;
 import org.jkiss.dbeaver.model.exec.DBCResultSet;
 import org.jkiss.dbeaver.model.impl.AbstractStatement;
@@ -51,6 +52,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private boolean resultSetOpened;
     private long offset;
     private long limit;
+    private int moneyScale;
 
     AdbcStatement(@NotNull AdbcSession session, @NotNull String query) {
         super(session);
@@ -75,6 +77,10 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
                 return null;
             }, adbc -> {
                 queryResult = statement.executeQuery();
+                if (getSession().getDataSource().isResultBuffered()
+                    && queryResult.getReader().getVectorSchemaRoot().getSchema().getFields().stream().anyMatch(PostgresTypes::isMoney)) {
+                    moneyScale = getSession().getDataSource().readMoneyScale();
+                }
                 return true;
             });
         } catch (DBCException e) {
@@ -108,7 +114,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
             return null;
         }
         resultSetOpened = true;
-        return new AdbcResultSet(getSession(), this, queryResult.getReader(), offset, limit);
+        return new AdbcResultSet(getSession(), this, queryResult.getReader(), offset, limit, moneyScale);
     }
 
     @Override
