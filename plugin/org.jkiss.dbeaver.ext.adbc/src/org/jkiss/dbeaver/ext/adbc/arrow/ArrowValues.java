@@ -67,7 +67,9 @@ public final class ArrowValues {
             ArrowColumnReader values = reader(dictionary.getVector(), dictionaries);
             return row -> vector.isNull(row) ? null : values.read((int) indices.getValueAsLong(row));
         }
-        ArrowColumnReader raw = rawReader(vector, dictionaries);
+        ArrowColumnReader arrow = rawReader(vector, dictionaries);
+        ArrowColumnReader postgres = PostgresTypes.reader(vector.getField(), arrow);
+        ArrowColumnReader raw = postgres == null ? arrow : postgres;
         return row -> vector.isNull(row) ? null : raw.read(row);
     }
 
@@ -302,6 +304,12 @@ public final class ArrowValues {
 
     public static ArrowColumnType columnType(Field field) {
         ArrowType type = field.getType();
+        String postgresType = PostgresTypes.textType(field);
+        if (postgresType != null) {
+            return simple(postgresType, Types.OTHER, "STRING");
+        } else if (type instanceof ArrowType.Int && PostgresTypes.isMoney(field)) {
+            return simple("money", Types.DECIMAL, "NUMERIC");
+        }
         return switch (type.getTypeID()) {
             case Bool -> simple("BOOLEAN", Types.BOOLEAN, "BOOLEAN");
             case Int -> {
