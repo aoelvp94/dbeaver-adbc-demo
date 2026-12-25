@@ -162,6 +162,19 @@ pg setup
 pg narrow_1m 15
 ```
 
+### Converting 8192 rows at a time
+
+The numbers above are from before this change. Without `COPY` streaming, the driver returns the whole result as one batch. The plugin used to convert a column of the whole batch at once, which kept all values of the result in memory together and made the garbage collector copy them. It now converts 8192 rows at a time.
+
+Reading all rows through the plugin with the `-O3` driver, before and after, in ms (median of the runs' medians):
+
+| shape | before | after | garbage collection per read, before | after |
+|---|---|---|---|---|
+| narrow_1m (2 runs each, 5 rounds) | 263 | 202 | 22 | 0.4 |
+| wide_1m (6 runs each, 7 rounds) | 1001 | 881 | 146 to 220 | 1 to 4 |
+
+Each run is its own JVM, and the before and after runs alternate. The machine was busy and the runs vary: the medians for `wide_1m` were 938 to 1343 ms before and 791 to 1251 ms after. An earlier pair of `wide_1m` runs each way was too noisy to show a difference (966 and 1916 ms before, 1224 and 1022 ms after). DuckDB and SQLite did not change measurably.
+
 ## Reproduce
 
 ```

@@ -34,12 +34,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Forward-only result set over an Arrow stream: batches are loaded on demand, and each column of the current
- * batch is converted to Java objects in one pass the first time a value of that column is read.
+ * Forward-only result set over an Arrow stream: batches are loaded on demand and split into chunks of rows. Each
+ * column of the current chunk is converted to Java objects in one pass the first time a value of that column is read.
  */
 public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
     private static final Log log = Log.getLog(AdbcResultSet.class);
+
+    // A batch can hold a whole result (PostgreSQL). Converted at once, all its values would be in memory together
+    private static final int CHUNK_ROWS = 8192;
 
     private final AdbcSession session;
     private final AdbcStatement statement;
@@ -49,7 +52,10 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
     private long toSkip;
     private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
     private List<FieldVector> vectors;
+    // The converted values of the current chunk, by column
     private Object[][] columns;
+    private int chunkStart;
+    private int chunkEnd;
     private VectorSchemaRoot root;
     private int batchRow = -1;
     private long fetched;
@@ -100,14 +106,14 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         }
         Object[] values = columns[index];
         if (values == null) {
-            values = columns[index] = ArrowValues.readColumn(vectors.get(index), root.getRowCount(), reader);
+            values = columns[index] = ArrowValues.readColumn(vectors.get(index), chunkStart, chunkEnd - chunkStart, reader);
             if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
                 for (int row = 0; row < values.length; row++) {
                     values[row] = PostgresTypes.money(values[row], moneyScale);
                 }
             }
         }
-        return values[batchRow];
+        return values[batchRow - chunkStart];
     }
 
     @Nullable
@@ -146,6 +152,9 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
                 continue;
             }
             batchRow++;
+            if (batchRow >= chunkEnd) {
+                startChunk(batchRow);
+            }
             if (toSkip > 0) {
                 toSkip--;
                 continue;
@@ -166,9 +175,15 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
             throw new DBCException("Error reading Arrow batch", e);
         }
         vectors = root.getFieldVectors();
-        columns = new Object[vectors.size()][];
+        startChunk(0);
         batchRow = -1;
         return true;
+    }
+
+    private void startChunk(int row) {
+        columns = new Object[vectors.size()][];
+        chunkStart = row;
+        chunkEnd = Math.min(row + CHUNK_ROWS, root.getRowCount());
     }
 
     @Override

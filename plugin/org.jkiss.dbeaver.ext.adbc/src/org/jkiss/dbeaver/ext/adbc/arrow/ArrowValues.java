@@ -75,8 +75,8 @@ public final class ArrowValues {
 
     /**
      * Converts the first {@code rowCount} values of one batch column to Java objects in a single pass.
-     * Fixed-width numeric columns are read straight from the data buffer after one bounds check for the
-     * whole batch, which avoids Arrow's per-value bounds and null checks and the per-cell reader call.
+     * Fixed-width numeric columns are read straight from the data buffer after one bounds check for all
+     * rows, which avoids Arrow's per-value bounds and null checks and the per-cell reader call.
      * Every other type goes through {@link #reader(FieldVector)}.
      */
     public static Object[] readColumn(FieldVector vector, int rowCount) {
@@ -87,11 +87,18 @@ public final class ArrowValues {
      * As {@link #readColumn(FieldVector, int)}, decoding dictionaries as {@link #reader(FieldVector, DictionaryProvider)} does.
      */
     public static Object[] readColumn(FieldVector vector, int rowCount, DictionaryProvider dictionaries) {
+        return readColumn(vector, 0, rowCount, dictionaries);
+    }
+
+    /**
+     * As {@link #readColumn(FieldVector, int, DictionaryProvider)}, for {@code rowCount} rows from {@code firstRow} on.
+     */
+    public static Object[] readColumn(FieldVector vector, int firstRow, int rowCount, DictionaryProvider dictionaries) {
         Object[] out = new Object[rowCount];
-        if (dictionary(vector.getField(), dictionaries) != null || !readFixedWidth(vector, rowCount, out)) {
+        if (dictionary(vector.getField(), dictionaries) != null || !readFixedWidth(vector, firstRow, rowCount, out)) {
             ArrowColumnReader reader = reader(vector, dictionaries);
-            for (int row = 0; row < rowCount; row++) {
-                out[row] = reader.read(row);
+            for (int i = 0; i < rowCount; i++) {
+                out[i] = reader.read(firstRow + i);
             }
         }
         return out;
@@ -105,7 +112,7 @@ public final class ArrowValues {
         return dictionaries.lookup(field.getDictionary().getId());
     }
 
-    private static boolean readFixedWidth(FieldVector vector, int rowCount, Object[] out) {
+    private static boolean readFixedWidth(FieldVector vector, int firstRow, int rowCount, Object[] out) {
         int width;
         if (vector instanceof BigIntVector || vector instanceof Float8Vector) {
             width = 8;
@@ -118,41 +125,49 @@ public final class ArrowValues {
         } else {
             return false;
         }
-        if (rowCount > vector.getValueCount()) {
+        long endRow = (long) firstRow + rowCount;
+        if (firstRow < 0 || endRow > vector.getValueCount()) {
             return false;
         }
         ArrowBuf data = vector.getDataBuffer();
-        if (data.capacity() < (long) rowCount * width) {
+        if (data.capacity() < endRow * width) {
             return false;
         }
-        long address = data.memoryAddress();
-        boolean nullable = vector.getNullCount() > 0;
+        long address = data.memoryAddress() + (long) firstRow * width;
+        boolean nullable = hasNulls(vector, firstRow, rowCount);
         if (vector instanceof BigIntVector) {
             for (int row = 0; row < rowCount; row++) {
-                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getLong(address + 8L * row);
+                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getLong(address + 8L * row);
             }
         } else if (vector instanceof Float8Vector) {
             for (int row = 0; row < rowCount; row++) {
-                out[row] = nullable && vector.isNull(row) ? null : Double.longBitsToDouble(MemoryUtil.getLong(address + 8L * row));
+                out[row] = nullable && vector.isNull(firstRow + row) ? null : Double.longBitsToDouble(MemoryUtil.getLong(address + 8L * row));
             }
         } else if (vector instanceof IntVector) {
             for (int row = 0; row < rowCount; row++) {
-                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getInt(address + 4L * row);
+                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getInt(address + 4L * row);
             }
         } else if (vector instanceof Float4Vector) {
             for (int row = 0; row < rowCount; row++) {
-                out[row] = nullable && vector.isNull(row) ? null : Float.intBitsToFloat(MemoryUtil.getInt(address + 4L * row));
+                out[row] = nullable && vector.isNull(firstRow + row) ? null : Float.intBitsToFloat(MemoryUtil.getInt(address + 4L * row));
             }
         } else if (vector instanceof SmallIntVector) {
             for (int row = 0; row < rowCount; row++) {
-                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getShort(address + 2L * row);
+                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getShort(address + 2L * row);
             }
         } else {
             for (int row = 0; row < rowCount; row++) {
-                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getByte(address + row);
+                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getByte(address + row);
             }
         }
         return true;
+    }
+
+    /** Looks only at the given rows, as a batch can be much larger; may count up to 7 rows before them. */
+    private static boolean hasNulls(FieldVector vector, int firstRow, int rowCount) {
+        int firstByte = firstRow / 8;
+        int bits = firstRow % 8 + rowCount;
+        return BitVectorHelper.getNullCount(vector.getValidityBuffer().slice(firstByte, (bits + 7) / 8), bits) > 0;
     }
 
     private static ArrowColumnReader rawReader(FieldVector vector, DictionaryProvider dictionaries) {
