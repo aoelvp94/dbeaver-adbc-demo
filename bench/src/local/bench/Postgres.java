@@ -46,6 +46,11 @@ public class Postgres {
                 limits(s.ds());
             }
         });
+        check("types look as in PostgreSQL", () -> {
+            try (Source s = open(lib, uri)) {
+                types(s.ds());
+            }
+        });
         check("query after an error", () -> {
             try (Source s = open(lib, uri)) {
                 try {
@@ -59,6 +64,88 @@ public class Postgres {
         });
         check("cancel a running query", () -> limited(() -> cancel(lib, uri)));
         System.exit(failed ? 1 : 0);
+    }
+
+    /** The values of types without an Arrow equivalent must be the server's own text for them, alone and in an array. format() is used because a cast to text adds /32 to inet. */
+    static void types(AdbcDataSource ds) throws Exception {
+        String random = " FROM generate_series(1, 3000) i";
+        String[][] types = {
+            {"uuid", "SELECT gen_random_uuid()" + random},
+            {"inet", "VALUES ('10.1.2.3/8'), ('10.1.2.3'), ('0.0.0.0/0'), ('::'), ('::1'), ('::2/64'), ('2001:db8::1'), ('::ffff:1.2.3.4'),"
+                + " ('::1.2.3.4'), ('::ffff:0:1.2.3.4'), ('1:0:0:2:0:0:0:3'), ('1:0:0:2:3:0:0:4'), ('1:0:2:3:4:5:6:7'), ('1::'), ('1:2:3:4:5:6:7:8')"},
+            {"inet", "SELECT (SELECT string_agg(CASE WHEN random() < 0.6 THEN '0' ELSE to_hex((random() * 65535)::int) END, ':')"
+                + " FROM generate_series(1, 8) g WHERE i > 0) || '/' || i % 129" + random},
+            {"cidr", "VALUES ('10.0.0.0/8'), ('10.1.2.3'), ('2001:db8::/32'), ('::/0')"},
+            {"macaddr", "VALUES ('08:00:2b:01:02:ff')"},
+            {"macaddr8", "VALUES ('08:00:2b:01:02:03:04:ff')"},
+            {"xml", "VALUES ('<a>h\u00e9llo</a>'), ('')"},
+            {"bit(10)", "SELECT (i % 1024)::bit(10)::text" + random},
+            {"varbit", "VALUES (''), ('1'), ('10101010'), ('101010101')"},
+            {"timetz", "VALUES ('12:34:56.789+02'), ('00:00:00-03:30'), ('24:00:00+00'), ('23:59:59.999999-15:59:59'), ('01:02:03.000001+05:45'), ('01:00-00:30')"},
+            {"int4range", "VALUES ('[1,5)'), ('(,)'), ('[-3,)'), ('(,7]'), ('empty')"},
+            {"int8range", "VALUES ('[-9007199254740993,9007199254740993)')"},
+            {"numrange", "VALUES ('[1.5,2]'), ('(-0.00010,1e30)'), ('[0,0.0]'), ('[10000,100000000)'), ('[-Infinity,NaN]'), ('(-12345678.90,0.000000001]')"},
+            {"numrange", "SELECT '[' || -(random() * 10 ^ (i % 12))::numeric(30, 9) || ',' || (random() * 10 ^ (i % 20))::numeric || ']'" + random},
+            {"daterange", "VALUES ('[2020-01-01,2020-02-01)'), ('[0044-03-15 BC,infinity)'), ('[1999-12-31,12020-01-01)')"},
+            {"tsrange", "VALUES ('[2020-01-01 10:00,)'), ('(1999-12-31 23:59:59.5,infinity]'), ('[0044-03-15 01:02:03.000001 BC,1583-01-01)'), ('[-infinity,12020-01-01)')"},
+            {"tstzrange", "VALUES ('[2020-01-01 10:00+03,2020-01-01 10:00:00.25-03]')"},
+            {"int4multirange", "VALUES ('{}'), ('{[1,3),[5,8)}')"},
+            {"int8multirange", "VALUES ('{[1,3)}')"},
+            {"nummultirange", "VALUES ('{[1.5,3),(4,)}')"},
+            {"datemultirange", "VALUES ('{[2020-01-01,2020-02-01)}')"},
+            {"tsmultirange", "VALUES ('{[2020-01-01,2020-02-01),[2021-01-01,)}')"},
+            {"tstzmultirange", "VALUES ('{[2020-01-01+00,2020-02-01+00)}')"},
+        };
+        try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+            execute(session, "SET TimeZone = 'UTC'").close();
+            execute(session, "SET DateStyle = 'ISO'").close();
+            int values = 0;
+            for (String[] type : types) {
+                values += sameText(session, type[0], "SELECT v, CASE WHEN v IS NOT NULL THEN format('%s', v) END, ARRAY[v, NULL]"
+                    + " FROM (SELECT t::" + type[0] + " AS v FROM (" + type[1] + ") x(t) UNION ALL SELECT NULL) y");
+            }
+            // PostgreSQL rejects a locale the machine does not have
+            String money = "SELECT v, v::numeric::text, ARRAY[v, NULL] FROM (SELECT t::numeric::money AS v"
+                + " FROM (VALUES ('12.34'), ('-1234567.89'), ('0'), ('0.05')) x(t) UNION ALL SELECT NULL) y";
+            for (String locale : new String[]{"C", "en_US.UTF-8", "ja_JP.UTF-8"}) {
+                try {
+                    execute(session, "SET lc_monetary = '" + locale + "'").close();
+                } catch (DBCException ex) {
+                    System.out.println("  no locale " + locale + ", skipped");
+                    continue;
+                }
+                values += sameText(session, "money", money);
+            }
+            System.out.println("  " + values + " values of " + (types.length + 1) + " types");
+        }
+    }
+
+    /** Columns: the value, its text, an array of the value and NULL. */
+    static int sameText(DBCSession session, String type, String sql) throws Exception {
+        // The driver returns an array of ranges as a single binary value
+        boolean array = !type.endsWith("range") || type.endsWith("multirange");
+        DBCStatement st = session.prepareStatement(DBCStatementType.QUERY, sql, false, false, false);
+        try {
+            st.executeStatement();
+            int n = 0;
+            try (DBCResultSet rs = st.openResultSet()) {
+                String shown = rs.getMeta().getAttributes().get(0).getTypeName();
+                if (!type.startsWith(shown)) throw new IllegalStateException("type " + shown + " instead of " + type);
+                while (rs.nextRow()) {
+                    n++;
+                    Object value = rs.getAttributeValue(0), text = rs.getAttributeValue(1);
+                    if (!java.util.Objects.equals(value == null ? null : value.toString(), text)
+                        || array && !java.util.Arrays.asList(value, null).equals(rs.getAttributeValue(2))) {
+                        throw new IllegalStateException(type + ": " + value + ", in an array " + rs.getAttributeValue(2) + ", instead of " + text);
+                    }
+                }
+            }
+            return n;
+        } catch (DBCException ex) {
+            throw new IllegalStateException(type + ": " + message(ex));
+        } finally {
+            st.close();
+        }
     }
 
     /** DBeaver sets a limit on every query that may return rows. It must hold, and must not change what a query does. */
