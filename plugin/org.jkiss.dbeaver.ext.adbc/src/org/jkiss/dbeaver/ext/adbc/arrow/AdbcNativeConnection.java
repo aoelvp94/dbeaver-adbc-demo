@@ -24,7 +24,10 @@ import org.apache.arrow.adbc.core.TypedKey;
 import org.apache.arrow.adbc.driver.jni.JniDriver;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.BigIntVector;
+import org.apache.arrow.vector.ipc.ArrowReader;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -107,6 +110,27 @@ public final class AdbcNativeConnection implements AutoCloseable {
             }
         }
         return statement;
+    }
+
+    /**
+     * The number of decimals in PostgreSQL money values. It depends on the server's {@code lc_monetary} setting, which a
+     * session can change.
+     */
+    public int readMoneyScale() throws AdbcException, IOException {
+        try (AdbcStatement statement = createStatement()) {
+            statement.setSqlQuery("SELECT 1::money");
+            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
+                ArrowReader reader = result.getReader();
+                if (!reader.loadNextBatch() || !(reader.getVectorSchemaRoot().getVector(0) instanceof BigIntVector one)) {
+                    throw new IOException("Cannot read the number of decimals of the money type");
+                }
+                return Long.toString(one.get(0)).length() - 1;
+            }
+        } catch (AdbcException | IOException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException(e);
+        }
     }
 
     /** Only the PostgreSQL driver knows the option; the others reject it. */
