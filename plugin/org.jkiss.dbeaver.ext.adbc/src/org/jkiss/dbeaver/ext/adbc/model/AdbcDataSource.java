@@ -151,6 +151,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return connection.getConnection();
     }
 
+    boolean isResultBuffered() {
+        return connection != null && connection.isResultBuffered();
+    }
+
     @NotNull
     org.apache.arrow.adbc.core.AdbcStatement createNativeStatement() throws DBCException, AdbcException {
         if (connection == null) {

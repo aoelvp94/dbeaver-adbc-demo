@@ -276,10 +276,10 @@ index 0000000..6d3399d
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..e47202c
+index 0000000..b4db4c6
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,147 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -366,6 +366,13 @@ index 0000000..e47202c
 +
 +    public AdbcConnection getConnection() {
 +        return connection;
++    }
++
++    /**
++     * True if the driver reads whole results into memory, so that a row limit has to be part of the query.
++     */
++    public boolean isResultBuffered() {
++        return postgresql;
 +    }
 +
 +    /**
@@ -1528,10 +1535,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..35842f2
+index 0000000..d10cda8
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,553 @@
+@@ -0,0 +1,557 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1683,6 +1690,10 @@ index 0000000..35842f2
 +            throw new DBCException("ADBC connection is closed");
 +        }
 +        return connection.getConnection();
++    }
++
++    boolean isResultBuffered() {
++        return connection != null && connection.isResultBuffered();
 +    }
 +
 +    @NotNull
@@ -2715,10 +2726,10 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..62f92a5
+index 0000000..b1619d9
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,179 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2749,9 +2760,20 @@ index 0000000..62f92a5
 +import org.jkiss.dbeaver.model.qm.QMUtils;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 +
++import java.util.regex.Pattern;
++
 +public class AdbcStatement extends AbstractStatement<AdbcSession> {
 +
 +    private static final Log log = Log.getLog(AdbcStatement.class);
++
++    // Optional comments, then a keyword that starts a query
++    private static final Pattern SELECT_START = Pattern.compile(
++        "(?:\\s|--[^\\n]*\\n|/\\*(?:[^*]|\\*(?!/))*+\\*/)*+(?:SELECT|WITH|VALUES|TABLE)\\b.*",
++        Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
++    // Not allowed in a subquery, or several statements. May also match in a string or a name; the query then runs as is
++    private static final Pattern NOT_IN_SUBQUERY = Pattern.compile(
++        ";|\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE)\\b", Pattern.CASE_INSENSITIVE);
++    private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
 +
 +    private final String query;
 +    // Read by the thread that cancels
@@ -2781,7 +2803,7 @@ index 0000000..62f92a5
 +        try {
 +            return getSession().getDataSource().executeExclusively(this, adbc -> {
 +                statement = getSession().getDataSource().createNativeStatement();
-+                statement.setSqlQuery(query);
++                statement.setSqlQuery(getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit) : query);
 +                return null;
 +            }, adbc -> {
 +                queryResult = statement.executeQuery();
@@ -2792,6 +2814,23 @@ index 0000000..62f92a5
 +        } catch (Exception e) {
 +            throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
 +        }
++    }
++
++    /**
++     * Adds the row limit to a query, for a driver that would read all rows before it returns the first one. The
++     * offset stays with {@link AdbcResultSet}. A query that may not work as a subquery is returned unchanged.
++     */
++    @NotNull
++    static String limitRows(@NotNull String query, long offset, long limit) {
++        if (limit <= 0) {
++            return query;
++        }
++        String body = QUERY_END.matcher(query).replaceFirst("");
++        if (!SELECT_START.matcher(body).matches() || NOT_IN_SUBQUERY.matcher(body).find()) {
++            return query;
++        }
++        // The line break ends a trailing comment
++        return "SELECT * FROM (" + body + "\n) q LIMIT " + (Math.max(offset, 0) + limit);
 +    }
 +
 +    @Nullable
