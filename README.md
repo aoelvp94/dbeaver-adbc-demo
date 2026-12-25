@@ -48,6 +48,16 @@ After the product build, drop the plugin jar into the CE distribution and regist
 
 `adbc.driver`, `adbc.entrypoint` and `adbc.database-option` can be overridden per connection.
 
+### PostgreSQL
+
+Use `adbc_custom` with the library from the [`adbc-driver-postgresql`](https://pypi.org/project/adbc-driver-postgresql/) wheel (`adbc_driver_postgresql/libadbc_driver_postgresql.so`; tested with 1.13.0 on macOS arm64 and PostgreSQL 15):
+
+```text
+./dbeaver -con "driver=adbc_custom|name=PostgreSQL via ADBC|database=postgresql://user@host:5432/db|prop.adbc.driver=/path/to/libadbc_driver_postgresql.so|connect=true|openConsole=true"
+```
+
+The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore sets `adbc.postgresql.use_copy` to `false`. This also makes `SHOW` and `EXPLAIN` work, but the driver reads the whole result into memory before the first row appears, so use `LIMIT` on large tables. `local.bench.Postgres <driver library> <uri>` checks this.
+
 ### macOS (Apple Silicon)
 
 `adbc-driver-jni` 0.25.0 ships `libadbc_driver_jni.dylib` for `aarch_64`, so the plugin runs natively. `bench/fetch-native.sh` picks the DuckDB and SQLite drivers for the current OS and architecture (`libduckdb.dylib`; the SQLite wheel keeps the `.so` name on macOS). The CE build writes `DBeaver.app` under `dbeaver/product/community/target/products/org.jkiss.dbeaver.core.product/macosx/cocoa/aarch64/`; install the plugin into it with `scripts/install-plugin.sh <plugin-jar> <DBeaver.app>`.
@@ -123,6 +133,7 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
+- PostgreSQL `uuid`, `inet`, `xml`, `bit`, range and `timetz` values show as raw bytes, and `money` as a whole number of cents, because of how the driver exports them to Arrow. Casting to `text` in the query shows them correctly.
 - The table editor lists DuckDB `ENUM` columns as `UTINYINT`; query results show the values as `VARCHAR`.
 - If a SQLite column changes type after the first batch of rows, the result is cut short, because the ADBC driver fixes column types from the first rows. DBeaver shows only the rows read before the error (2,048 of 3,000 in the test table), with no visible message; the error is only in the workspace's `.metadata/.log`.
 
