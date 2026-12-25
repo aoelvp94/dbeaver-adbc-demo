@@ -276,10 +276,10 @@ index 0000000..6d3399d
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..d162076
+index 0000000..e47202c
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,140 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -301,6 +301,8 @@ index 0000000..d162076
 +import org.apache.arrow.adbc.core.AdbcConnection;
 +import org.apache.arrow.adbc.core.AdbcDatabase;
 +import org.apache.arrow.adbc.core.AdbcException;
++import org.apache.arrow.adbc.core.AdbcStatement;
++import org.apache.arrow.adbc.core.TypedKey;
 +import org.apache.arrow.adbc.driver.jni.JniDriver;
 +import org.apache.arrow.memory.BufferAllocator;
 +import org.apache.arrow.memory.RootAllocator;
@@ -316,14 +318,23 @@ index 0000000..d162076
 +    public static final String OPTION_DRIVER = "jni.driver";
 +    public static final String OPTION_ENTRYPOINT = "entrypoint";
 +
++    /**
++     * Statement option of the PostgreSQL driver. By default it streams results with COPY, but PostgreSQL allows one COPY
++     * at a time per connection: a second query breaks the first result, or its rows end up in it without an error.
++     * COPY also rejects SHOW and EXPLAIN. Without it, the driver reads the whole result into memory first.
++     */
++    private static final TypedKey<String> POSTGRESQL_USE_COPY = new TypedKey<>("adbc.postgresql.use_copy", String.class);
++
 +    private final BufferAllocator allocator;
 +    private final AdbcDatabase database;
 +    private final AdbcConnection connection;
++    private final boolean postgresql;
 +
 +    private AdbcNativeConnection(BufferAllocator allocator, AdbcDatabase database, AdbcConnection connection) {
 +        this.allocator = allocator;
 +        this.database = database;
 +        this.connection = connection;
++        this.postgresql = supportsUseCopy(connection);
 +    }
 +
 +    /**
@@ -355,6 +366,36 @@ index 0000000..d162076
 +
 +    public AdbcConnection getConnection() {
 +        return connection;
++    }
++
++    /**
++     * Creates a statement whose result stays valid while other statements run on the connection.
++     */
++    public AdbcStatement createStatement() throws AdbcException {
++        AdbcStatement statement = connection.createStatement();
++        if (postgresql) {
++            try {
++                statement.setOption(POSTGRESQL_USE_COPY, "false");
++            } catch (AdbcException | RuntimeException e) {
++                closeQuietly(statement);
++                throw e;
++            }
++        }
++        return statement;
++    }
++
++    /** Only the PostgreSQL driver knows the option; the others reject it. */
++    private static boolean supportsUseCopy(AdbcConnection connection) {
++        AdbcStatement statement = null;
++        try {
++            statement = connection.createStatement();
++            statement.setOption(POSTGRESQL_USE_COPY, "false");
++            return true;
++        } catch (AdbcException | RuntimeException e) {
++            return false;
++        } finally {
++            closeQuietly(statement);
++        }
 +    }
 +
 +    @Override
@@ -1487,10 +1528,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..4bf1383
+index 0000000..35842f2
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,545 @@
+@@ -0,0 +1,553 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1642,6 +1683,14 @@ index 0000000..4bf1383
 +            throw new DBCException("ADBC connection is closed");
 +        }
 +        return connection.getConnection();
++    }
++
++    @NotNull
++    org.apache.arrow.adbc.core.AdbcStatement createNativeStatement() throws DBCException, AdbcException {
++        if (connection == null) {
++            throw new DBCException("ADBC connection is closed");
++        }
++        return connection.createStatement();
 +    }
 +
 +    /**
@@ -2666,7 +2715,7 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..18b8f21
+index 0000000..62f92a5
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 @@ -0,0 +1,151 @@
@@ -2731,7 +2780,7 @@ index 0000000..18b8f21
 +    public boolean executeStatement() throws DBCException {
 +        try {
 +            return getSession().getDataSource().executeExclusively(this, adbc -> {
-+                statement = adbc.createStatement();
++                statement = getSession().getDataSource().createNativeStatement();
 +                statement.setSqlQuery(query);
 +                return null;
 +            }, adbc -> {
