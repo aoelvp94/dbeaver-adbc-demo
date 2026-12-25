@@ -602,10 +602,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..490e056
+index 0000000..1270f8f
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,368 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -683,8 +683,8 @@ index 0000000..490e056
 +
 +    /**
 +     * Converts the first {@code rowCount} values of one batch column to Java objects in a single pass.
-+     * Fixed-width numeric columns are read straight from the data buffer after one bounds check for the
-+     * whole batch, which avoids Arrow's per-value bounds and null checks and the per-cell reader call.
++     * Fixed-width numeric columns are read straight from the data buffer after one bounds check for all
++     * rows, which avoids Arrow's per-value bounds and null checks and the per-cell reader call.
 +     * Every other type goes through {@link #reader(FieldVector)}.
 +     */
 +    public static Object[] readColumn(FieldVector vector, int rowCount) {
@@ -695,11 +695,18 @@ index 0000000..490e056
 +     * As {@link #readColumn(FieldVector, int)}, decoding dictionaries as {@link #reader(FieldVector, DictionaryProvider)} does.
 +     */
 +    public static Object[] readColumn(FieldVector vector, int rowCount, DictionaryProvider dictionaries) {
++        return readColumn(vector, 0, rowCount, dictionaries);
++    }
++
++    /**
++     * As {@link #readColumn(FieldVector, int, DictionaryProvider)}, for {@code rowCount} rows from {@code firstRow} on.
++     */
++    public static Object[] readColumn(FieldVector vector, int firstRow, int rowCount, DictionaryProvider dictionaries) {
 +        Object[] out = new Object[rowCount];
-+        if (dictionary(vector.getField(), dictionaries) != null || !readFixedWidth(vector, rowCount, out)) {
++        if (dictionary(vector.getField(), dictionaries) != null || !readFixedWidth(vector, firstRow, rowCount, out)) {
 +            ArrowColumnReader reader = reader(vector, dictionaries);
-+            for (int row = 0; row < rowCount; row++) {
-+                out[row] = reader.read(row);
++            for (int i = 0; i < rowCount; i++) {
++                out[i] = reader.read(firstRow + i);
 +            }
 +        }
 +        return out;
@@ -713,7 +720,7 @@ index 0000000..490e056
 +        return dictionaries.lookup(field.getDictionary().getId());
 +    }
 +
-+    private static boolean readFixedWidth(FieldVector vector, int rowCount, Object[] out) {
++    private static boolean readFixedWidth(FieldVector vector, int firstRow, int rowCount, Object[] out) {
 +        int width;
 +        if (vector instanceof BigIntVector || vector instanceof Float8Vector) {
 +            width = 8;
@@ -726,41 +733,49 @@ index 0000000..490e056
 +        } else {
 +            return false;
 +        }
-+        if (rowCount > vector.getValueCount()) {
++        long endRow = (long) firstRow + rowCount;
++        if (firstRow < 0 || endRow > vector.getValueCount()) {
 +            return false;
 +        }
 +        ArrowBuf data = vector.getDataBuffer();
-+        if (data.capacity() < (long) rowCount * width) {
++        if (data.capacity() < endRow * width) {
 +            return false;
 +        }
-+        long address = data.memoryAddress();
-+        boolean nullable = vector.getNullCount() > 0;
++        long address = data.memoryAddress() + (long) firstRow * width;
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
 +        if (vector instanceof BigIntVector) {
 +            for (int row = 0; row < rowCount; row++) {
-+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getLong(address + 8L * row);
++                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getLong(address + 8L * row);
 +            }
 +        } else if (vector instanceof Float8Vector) {
 +            for (int row = 0; row < rowCount; row++) {
-+                out[row] = nullable && vector.isNull(row) ? null : Double.longBitsToDouble(MemoryUtil.getLong(address + 8L * row));
++                out[row] = nullable && vector.isNull(firstRow + row) ? null : Double.longBitsToDouble(MemoryUtil.getLong(address + 8L * row));
 +            }
 +        } else if (vector instanceof IntVector) {
 +            for (int row = 0; row < rowCount; row++) {
-+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getInt(address + 4L * row);
++                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getInt(address + 4L * row);
 +            }
 +        } else if (vector instanceof Float4Vector) {
 +            for (int row = 0; row < rowCount; row++) {
-+                out[row] = nullable && vector.isNull(row) ? null : Float.intBitsToFloat(MemoryUtil.getInt(address + 4L * row));
++                out[row] = nullable && vector.isNull(firstRow + row) ? null : Float.intBitsToFloat(MemoryUtil.getInt(address + 4L * row));
 +            }
 +        } else if (vector instanceof SmallIntVector) {
 +            for (int row = 0; row < rowCount; row++) {
-+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getShort(address + 2L * row);
++                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getShort(address + 2L * row);
 +            }
 +        } else {
 +            for (int row = 0; row < rowCount; row++) {
-+                out[row] = nullable && vector.isNull(row) ? null : MemoryUtil.getByte(address + row);
++                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getByte(address + row);
 +            }
 +        }
 +        return true;
++    }
++
++    /** Looks only at the given rows, as a batch can be much larger; may count up to 7 rows before them. */
++    private static boolean hasNulls(FieldVector vector, int firstRow, int rowCount) {
++        int firstByte = firstRow / 8;
++        int bits = firstRow % 8 + rowCount;
++        return BitVectorHelper.getNullCount(vector.getValidityBuffer().slice(firstByte, (bits + 7) / 8), bits) > 0;
 +    }
 +
 +    private static ArrowColumnReader rawReader(FieldVector vector, DictionaryProvider dictionaries) {
@@ -2702,10 +2717,10 @@ index 0000000..0323bd3
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
 new file mode 100644
-index 0000000..d4ad7ef
+index 0000000..5e626ea
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,225 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2742,12 +2757,15 @@ index 0000000..d4ad7ef
 +import java.util.List;
 +
 +/**
-+ * Forward-only result set over an Arrow stream: batches are loaded on demand, and each column of the current
-+ * batch is converted to Java objects in one pass the first time a value of that column is read.
++ * Forward-only result set over an Arrow stream: batches are loaded on demand and split into chunks of rows. Each
++ * column of the current chunk is converted to Java objects in one pass the first time a value of that column is read.
 + */
 +public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 +
 +    private static final Log log = Log.getLog(AdbcResultSet.class);
++
++    // A batch can hold a whole result (PostgreSQL). Converted at once, all its values would be in memory together
++    private static final int CHUNK_ROWS = 8192;
 +
 +    private final AdbcSession session;
 +    private final AdbcStatement statement;
@@ -2757,7 +2775,10 @@ index 0000000..d4ad7ef
 +    private long toSkip;
 +    private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
 +    private List<FieldVector> vectors;
++    // The converted values of the current chunk, by column
 +    private Object[][] columns;
++    private int chunkStart;
++    private int chunkEnd;
 +    private VectorSchemaRoot root;
 +    private int batchRow = -1;
 +    private long fetched;
@@ -2808,14 +2829,14 @@ index 0000000..d4ad7ef
 +        }
 +        Object[] values = columns[index];
 +        if (values == null) {
-+            values = columns[index] = ArrowValues.readColumn(vectors.get(index), root.getRowCount(), reader);
++            values = columns[index] = ArrowValues.readColumn(vectors.get(index), chunkStart, chunkEnd - chunkStart, reader);
 +            if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
 +                for (int row = 0; row < values.length; row++) {
 +                    values[row] = PostgresTypes.money(values[row], moneyScale);
 +                }
 +            }
 +        }
-+        return values[batchRow];
++        return values[batchRow - chunkStart];
 +    }
 +
 +    @Nullable
@@ -2854,6 +2875,9 @@ index 0000000..d4ad7ef
 +                continue;
 +            }
 +            batchRow++;
++            if (batchRow >= chunkEnd) {
++                startChunk(batchRow);
++            }
 +            if (toSkip > 0) {
 +                toSkip--;
 +                continue;
@@ -2874,9 +2898,15 @@ index 0000000..d4ad7ef
 +            throw new DBCException("Error reading Arrow batch", e);
 +        }
 +        vectors = root.getFieldVectors();
-+        columns = new Object[vectors.size()][];
++        startChunk(0);
 +        batchRow = -1;
 +        return true;
++    }
++
++    private void startChunk(int row) {
++        columns = new Object[vectors.size()][];
++        chunkStart = row;
++        chunkEnd = Math.min(row + CHUNK_ROWS, root.getRowCount());
 +    }
 +
 +    @Override

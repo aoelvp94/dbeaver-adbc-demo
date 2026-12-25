@@ -46,6 +46,13 @@ public class Postgres {
                 limits(s.ds());
             }
         });
+        check("rows across chunks", () -> {
+            try (Source s = open(lib, uri)) {
+                chunks(s.ds(), 0, 0, 20001);
+                chunks(s.ds(), 8190, 8200, 8200);
+                chunks(s.ds(), 0, 8192, 8192);
+            }
+        });
         check("types look as in PostgreSQL", () -> {
             try (Source s = open(lib, uri)) {
                 types(s.ds());
@@ -64,6 +71,37 @@ public class Postgres {
         });
         check("cancel a running query", () -> limited(() -> cancel(lib, uri)));
         System.exit(failed ? 1 : 0);
+    }
+
+    /** The plugin converts a batch 8192 rows at a time; no value may move or change at the edges, with NULLs only near them. */
+    static void chunks(AdbcDataSource ds, long offset, long limit, int expected) throws Exception {
+        String sql = "SELECT i::bigint, i::int, (i % 30000)::smallint, i::real, i / 4.0::float8, 'v' || i,"
+            + " CASE WHEN i % 8192 NOT IN (0, 1, 8191) THEN i END::bigint, CASE WHEN i % 8192 NOT IN (0, 1, 8191) THEN 'n' || i END"
+            + " FROM generate_series(0, 20000) i ORDER BY 1";
+        try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+            DBCStatement st = session.prepareStatement(DBCStatementType.QUERY, sql, false, false, false);
+            try {
+                if (limit > 0) st.setLimit(offset, limit);
+                st.executeStatement();
+                try (DBCResultSet rs = st.openResultSet()) {
+                    int rows = 0;
+                    for (; rs.nextRow(); rows++) {
+                        int i = (int) offset + rows;
+                        boolean empty = i % 8192 <= 1 || i % 8192 == 8191;
+                        Object[] row = {(long) i, i, (short) (i % 30000), (float) i, i / 4.0, "v" + i, empty ? null : (long) i, empty ? null : "n" + i};
+                        for (int c = 0; c < row.length; c++) {
+                            Object value = rs.getAttributeValue(c);
+                            if (!java.util.Objects.equals(row[c], value)) {
+                                throw new IllegalStateException("row " + i + ", column " + c + ": " + value + " instead of " + row[c]);
+                            }
+                        }
+                    }
+                    if (rows != expected) throw new IllegalStateException(rows + " rows instead of " + expected);
+                }
+            } finally {
+                st.close();
+            }
+        }
     }
 
     /** The values of types without an Arrow equivalent must be the server's own text for them, alone and in an array. format() is used because a cast to text adds /32 to inet. */
