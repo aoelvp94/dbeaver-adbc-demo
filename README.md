@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Bundled drivers: `adbc_duckdb`, `adbc_sqlite`, `adbc_custom`.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -56,6 +56,7 @@ done
 In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
 
 - DuckDB and SQLite: the database file (or `:memory:`) and the driver library, for example `libduckdb.dylib`. Without a library, the ADBC driver manager looks for an installed driver named `duckdb` or `sqlite`.
+- MySQL: the database URI, the user and password, and the driver library (see [MySQL](#mysql)).
 - Custom: the database URI, the driver library or the name of an installed driver, and the user and password. The driver's entrypoint and the name of the option that takes the URI are optional.
 
 Other ADBC options go in the "Driver properties" tab. A connection string on the command line works too:
@@ -77,6 +78,24 @@ Use the custom driver (`adbc_custom`) with the library from the [`adbc-driver-po
 The driver takes the user and password only in the URI, so for `postgresql://` addresses the plugin adds the ones from the form to it.
 
 The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore sets `adbc.postgresql.use_copy` to `false`. This also makes `SHOW` and `EXPLAIN` work, but the driver then reads the whole result into memory before the first row appears. When DBeaver asks for a page of rows (200 by default), the plugin therefore runs a plain query as `SELECT * FROM (...) q LIMIT n`. Exports, and queries that contain words like `INSERT`, `UPDATE` or `INTO` (even in a string or a name), still read everything first. `local.bench.Postgres <driver library> <uri>` checks this. With the driver from the macOS arm64 wheel (1.13.0), which was compiled without optimization, the plugin is not faster than JDBC: reading all rows is level on numeric columns and about 0.7x–0.8x the speed on mixed ones. With the same driver compiled with `-O3` it is 1.07x–1.33x as fast as JDBC ([numbers](bench/BENCH.md#postgresql)).
+
+### MySQL
+
+Choose MySQL and use a URI such as `mysql://host:3306/database`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/mysql/) (Apache 2.0). Either install it with `dbc install mysql` and leave the library field empty, or choose the library file. Tested with driver 0.9.0 on macOS arm64 and MySQL 8.4, with the library file. MariaDB has its own driver, which is not tested.
+
+```text
+./dbeaver -con "driver=adbc_mysql|name=MySQL via ADBC|database=mysql://host:3306/db|user=me|prop.adbc.driver=/path/to/libadbc_driver_mysql.dylib|connect=true|openConsole=true"
+```
+
+What the plugin does differently for this driver:
+
+- The driver streams one result at a time per connection. When anything else ran on the connection, even a metadata lookup, the open result ended early without an error. The plugin now reads the rest of that result into memory first.
+- Row limits use `sql_select_limit`, as the driver receives all rows of a result before it closes it. When a larger result is closed early, the plugin cancels the query.
+- Decimals of up to 18 digits arrive as 8-byte values, or 4-byte ones up to 9 digits. Arrow Java reads 16 bytes for each and returned wrong numbers, so the plugin reads them itself.
+- Dates such as `0000-00-00` show as NULL, like in DBeaver's MySQL connections over JDBC. `BIT` columns show as numbers.
+- Names go in backticks, and backslashes in filter values are escaped.
+
+`local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. The speed compared with JDBC has not been measured.
 
 ### macOS (Apple Silicon)
 
@@ -150,13 +169,14 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 ## Known gaps
 
 - DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
-- The Data tab is read-only, and its SQL uses double-quoted names and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
-- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, or PostgreSQL `json` and `xml`. A condition typed into the filter bar in the database's own syntax does.
+- The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
+- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, or MySQL `JSON`. A condition typed into the filter bar in the database's own syntax does.
 - No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The PostgreSQL driver returns types without an Arrow equivalent in the server's binary format. The plugin converts `uuid`, `inet`, `cidr`, `macaddr`, `xml`, `bit`, `timetz`, `money` and the built-in range and multirange types (`tstzrange` in UTC). The others, such as `point`, `tsvector`, `jsonpath`, `pg_lsn`, `regclass`, arrays of ranges and your own range types, still show as raw bytes. Casting to `text` in the query shows them correctly.
+- A MySQL `TIME` below 0 or from 24 hours on (such as `-01:30:00`) makes the whole query fail, because the driver cannot convert it. Casting to `char` in the query shows it. MySQL spatial values show as raw bytes.
 - If a SQLite column changes type after the first batch of rows, the result is cut short, because the ADBC driver fixes column types from the first rows. DBeaver shows only the rows read before the error (2,048 of 3,000 in the test table), with no visible message; the error is only in the workspace's `.metadata/.log`.
 
 An earlier version of this list said the table editor column list was empty. It is not: the editor loads every column (`screenshots/table-editor.png` reports "11 items" for the 11 columns of `wide_100k`), but under Xvfb the rows were not painted. On a native macOS build the editor shows names, types and positions (`screenshots/table-editor-macos.png`).
@@ -173,3 +193,5 @@ There are no ADBC issues or PRs on dbeaver/dbeaver as of this prototype.
 ## License
 
 Apache License 2.0. Plugin sources keep the DBeaver CE header (`Copyright (C) 2010-2026 DBeaver Corp and others`). This repository is a personal prototype and is not affiliated with DBeaver Corp.
+
+The icon is the [ADBC logomark](https://arrow.apache.org/adbc/main/visual_identity.html) from [apache/arrow-adbc](https://github.com/apache/arrow-adbc) (Apache License 2.0), on a white background. ADBC and its logo are trademarks of The Apache Software Foundation. This project is not affiliated with or endorsed by it.

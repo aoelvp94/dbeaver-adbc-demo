@@ -12,7 +12,7 @@ import java.util.*;
 import static local.bench.Concurrency.*;
 
 /**
- * Usage: TableData duckdb|sqlite dataDir nativeDir, or TableData postgres driverLibrary uri. Reads every table and view
+ * Usage: TableData duckdb|sqlite dataDir nativeDir, or TableData postgres|mysql driverLibrary uri. Reads every table and view
  * the way the Data tab does: pages, counts, sorting, and a filter on each column by one of its own values. Creates no
  * objects in the database. Exits with status 1 if any check fails.
  */
@@ -23,10 +23,14 @@ public class TableData {
     /**
      * Values that do not work in a filter. Databases do not read intervals or infinite dates as Arrow prints them, TIMETZ
      * lost its offset and 24:00 is not a Java time. SQLite has no literal for infinity, and its driver cannot read a
-     * column that changes type after the first rows. PostgreSQL does not compare json and xml values.
+     * column that changes type after the first rows. PostgreSQL does not compare json and xml values,
+     * nor MySQL json ones. The MySQL driver cannot read a TIME below 0 or above 24 hours.
      */
     static final Set<String> KNOWN = Set.of("parity.iv", "t_interval.v", "t_date_infinity.v", "t_timestamp_infinity.v",
-        "t_timetz.v", "t_time_24.v", "t_real_edges.v", "t_mixed_late", "types.iv", "types.j", "types.x");
+        "t_timetz.v", "t_time_24.v", "t_real_edges.v", "t_mixed_late", "types.iv", "types.j", "types.x",
+        "types_all.j", "time_long");
+    /** MySQL databases of the server itself. */
+    static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema");
     static int tables, filters;
 
     record Page(List<DBCAttributeMetaData> columns, List<Object[]> rows, String sql) {
@@ -34,13 +38,14 @@ public class TableData {
 
     public static void main(String[] args) throws Exception {
         AdbcDataSource ds;
-        if (args[0].equals("postgres")) {
+        if (args[0].equals("postgres") || args[0].equals("mysql")) {
             ds = DBeaverHarness.open(DBeaverHarness.params(args[1], null, "uri"), args[2]);
         } else {
             Engines e = Engines.of(args[0], Path.of(args[1]), Path.of(args[2]));
             ds = DBeaverHarness.open(e.harnessParams(), e.dbPath(), true);
         }
         for (AdbcCatalog c : ds.getCatalogs(DBeaverHarness.MONITOR)) {
+            if (args[0].equals("mysql") && SYSTEM.contains(c.getName())) continue;
             for (AdbcSchema s : c.getSchemas(DBeaverHarness.MONITOR)) {
                 if (s.getName().equals("information_schema") || s.getName().startsWith("pg_")) continue;
                 for (AdbcTable t : s.getTables(DBeaverHarness.MONITOR)) {
