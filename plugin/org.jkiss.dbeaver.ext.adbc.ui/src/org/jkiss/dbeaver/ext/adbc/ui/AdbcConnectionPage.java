@@ -23,6 +23,7 @@ import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
+import org.eclipse.swt.widgets.Label;
 import org.eclipse.swt.widgets.Text;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
@@ -55,6 +56,7 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
     private Text addressText;
     private Text entrypointText;
     private Text databaseOptionText;
+    private Label loginHint;
     private Composite page;
     private boolean loading;
 
@@ -81,6 +83,8 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
 
         createAuthPanel(page, 1);
         addressControls.add(getAuthPanelComposite());
+        loginHint = new Label(page, SWT.WRAP);
+        loginHint.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 
         createDriverPanel(page);
         setControl(page);
@@ -117,6 +121,9 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
             : "Empty: the installed driver '" + defaultDriver + "'");
         databaseOptionText.setMessage("Empty: " + CommonUtils.toString(
             site.getDriver().getDriverParameter(AdbcConstants.PARAM_DATABASE_OPTION), AdbcConstants.DEFAULT_DATABASE_OPTION));
+        String hint = defaultValue(AdbcConstants.PARAM_LOGIN_HINT);
+        loginHint.setText(hint);
+        UIUtils.setControlVisible(loginHint, !hint.isEmpty());
         page.layout(true, true);
     }
 
