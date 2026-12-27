@@ -294,7 +294,7 @@ Remaining differences on DuckDB:
 | TIME with fractional seconds | 23:59:59 | 23:59:59.999999 | `java.sql.Time` drops the fraction |
 | DATE / TIMESTAMP `-infinity` | a year AD | a year BC | `java.sql` types lose the era; both sides show the extreme value, not "infinity" |
 
-The table editor also lists `ENUM` columns as `UTINYINT`: a schema-only lookup returns the index type but no dictionary. Query results show `VARCHAR`.
+For the table editor, a schema-only lookup returns the index type of an `ENUM` column but no dictionary. The plugin shows such columns as `VARCHAR`, as in query results.
 
 Remaining differences on SQLite:
 

@@ -17,13 +17,44 @@
 package org.jkiss.dbeaver.ext.adbc.model;
 
 import org.jkiss.code.NotNull;
+import org.jkiss.dbeaver.model.DBPDataKind;
 import org.jkiss.dbeaver.model.impl.sql.BasicSQLDialect;
+import org.jkiss.dbeaver.model.struct.DBSTypedObject;
+
+import java.util.regex.Pattern;
 
 public class AdbcDialect extends BasicSQLDialect {
+
+    private static final Pattern LITERAL = Pattern.compile(
+        "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?|true|false", Pattern.CASE_INSENSITIVE);
 
     @NotNull
     @Override
     public String getDialectName() {
         return "ADBC";
+    }
+
+    /** Databases differ in how they fold the case of unquoted names. */
+    @Override
+    public boolean isQuoteIdentifiersAlways() {
+        return true;
+    }
+
+    /** Dates, times and other values that are not numbers or booleans need quotes in a filter. */
+    @NotNull
+    @Override
+    public String escapeScriptValue(DBSTypedObject attribute, @NotNull Object value, @NotNull String strValue) {
+        if ("money".equals(attribute.getTypeName())) {
+            return getQuotedString(strValue); // PostgreSQL does not compare it with a number
+        }
+        if (value instanceof Boolean || value instanceof Number && !strValue.contains("N") && !strValue.contains("Inf")
+            || attribute.getDataKind() == DBPDataKind.BINARY || isQuotedString(strValue)) {
+            return strValue;
+        }
+        if (value instanceof CharSequence && attribute.getDataKind() != DBPDataKind.DATETIME
+            && LITERAL.matcher(strValue).matches()) {
+            return strValue; // typed in by the user for a number or boolean column
+        }
+        return getQuotedString(strValue);
     }
 }

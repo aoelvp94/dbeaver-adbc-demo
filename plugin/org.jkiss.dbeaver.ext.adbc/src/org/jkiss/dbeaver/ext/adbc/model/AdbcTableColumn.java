@@ -16,6 +16,7 @@
  */
 package org.jkiss.dbeaver.ext.adbc.model;
 
+import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
@@ -38,7 +39,10 @@ public class AdbcTableColumn implements DBSEntityAttribute {
         this.name = field.getName();
         this.nullable = field.isNullable();
         this.position = position;
-        this.type = ArrowValues.columnType(field);
+        // A dictionary-encoded field (DuckDB ENUM) has the type of its indexes; the table schema has no dictionary to
+        // look up the type of the values, which are strings
+        this.type = ArrowValues.columnType(
+            field.getDictionary() == null ? field : Field.nullable(field.getName(), ArrowType.Utf8.INSTANCE));
     }
 
     @NotNull

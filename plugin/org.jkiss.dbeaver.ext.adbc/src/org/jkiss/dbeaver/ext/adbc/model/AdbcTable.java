@@ -22,10 +22,18 @@ import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
-import org.jkiss.dbeaver.model.exec.DBCException;
+import org.jkiss.dbeaver.model.DBPEvaluationContext;
+import org.jkiss.dbeaver.model.DBPQualifiedObject;
+import org.jkiss.dbeaver.model.DBUtils;
+import org.jkiss.dbeaver.model.data.DBDDataFilter;
+import org.jkiss.dbeaver.model.data.DBDDataReceiver;
+import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.model.meta.Association;
 import org.jkiss.dbeaver.model.meta.Property;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.model.DBFetchProgress;
+import org.jkiss.dbeaver.model.sql.SQLUtils;
+import org.jkiss.dbeaver.model.struct.DBSDataContainer;
 import org.jkiss.dbeaver.model.struct.DBSEntity;
 import org.jkiss.dbeaver.model.struct.DBSEntityAssociation;
 import org.jkiss.dbeaver.model.struct.DBSEntityConstraint;
@@ -37,7 +45,10 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
-public class AdbcTable implements DBSEntity {
+/**
+ * A table or view. Its rows can be read, filtered, sorted and counted, but not changed.
+ */
+public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObject {
 
     private final AdbcSchema schema;
     private final String name;
@@ -148,5 +159,97 @@ public class AdbcTable implements DBSEntity {
     @Override
     public Collection<? extends DBSEntityAssociation> getReferences(@NotNull DBRProgressMonitor monitor) {
         return Collections.emptyList();
+    }
+
+    /** The quoted catalog, schema and table name. SQLite has no schema names; empty parts are left out. */
+    @NotNull
+    @Override
+    public String getFullyQualifiedName(@NotNull DBPEvaluationContext context) {
+        return DBUtils.getFullyQualifiedName(
+            getDataSource(),
+            CommonUtils.nullIfEmpty(schema.getParentObject().getName()),
+            CommonUtils.nullIfEmpty(schema.getName()),
+            name);
+    }
+
+    @NotNull
+    @Override
+    public String[] getSupportedFeatures() {
+        return new String[]{FEATURE_DATA_SELECT, FEATURE_DATA_COUNT, FEATURE_DATA_FILTER};
+    }
+
+    @NotNull
+    @Override
+    public DBCStatistics readData(
+        @Nullable DBCExecutionSource source,
+        @NotNull DBCSession session,
+        @NotNull DBDDataReceiver dataReceiver,
+        @Nullable DBDDataFilter dataFilter,
+        long firstRow,
+        long maxRows,
+        long flags,
+        int fetchSize
+    ) throws DBException {
+        StringBuilder query = selectFrom("*", dataFilter);
+        SQLUtils.appendQueryOrder(getDataSource(), query, null, dataFilter);
+        // The database applies the limit. Without it, the PostgreSQL driver reads the whole table before the first row,
+        // and DuckDB computes all of an unread result when the next query starts.
+        if (maxRows > 0) {
+            query.append("\nLIMIT ").append(maxRows);
+            if (firstRow > 0) {
+                query.append(" OFFSET ").append(firstRow);
+            }
+        }
+        DBCStatistics statistics = new DBCStatistics();
+        statistics.setQueryText(query.toString());
+        try (DBCStatement statement = prepare(source, session, query.toString())) {
+            if (maxRows <= 0 && firstRow > 0) {
+                statement.setLimit(firstRow, 0);
+            }
+            long startTime = System.currentTimeMillis();
+            statement.executeStatement();
+            statistics.setExecuteTime(System.currentTimeMillis() - startTime);
+            try (DBCResultSet resultSet = statement.openResultSet()) {
+                DBDDataReceiver.startFetchWorkflow(dataReceiver, session, resultSet, firstRow, maxRows);
+                DBFetchProgress progress = new DBFetchProgress(session.getProgressMonitor());
+                while (!progress.isCanceled() && resultSet.nextRow()) {
+                    dataReceiver.fetchRow(session, resultSet);
+                    progress.monitorRowFetch();
+                }
+                progress.dumpStatistics(statistics);
+            }
+        }
+        return statistics;
+    }
+
+    @Override
+    public long countData(
+        @NotNull DBCExecutionSource source,
+        @NotNull DBCSession session,
+        @Nullable DBDDataFilter dataFilter,
+        long flags
+    ) throws DBException {
+        try (DBCStatement statement = prepare(source, session, selectFrom("COUNT(*)", dataFilter).toString())) {
+            statement.executeStatement();
+            try (DBCResultSet resultSet = statement.openResultSet()) {
+                return resultSet.nextRow() ? CommonUtils.toLong(resultSet.getAttributeValue(0)) : 0;
+            }
+        }
+    }
+
+    @NotNull
+    private StringBuilder selectFrom(@NotNull String columns, @Nullable DBDDataFilter dataFilter) throws DBException {
+        StringBuilder query = new StringBuilder("SELECT ").append(columns)
+            .append(" FROM ").append(getFullyQualifiedName(DBPEvaluationContext.DML));
+        SQLUtils.appendQueryConditions(getDataSource(), query, null, dataFilter);
+        return query;
+    }
+
+    @NotNull
+    private static DBCStatement prepare(@Nullable DBCExecutionSource source, @NotNull DBCSession session, @NotNull String query)
+        throws DBCException {
+        DBCStatement statement = session.prepareStatement(DBCStatementType.QUERY, query, false, false, false);
+        statement.setStatementSource(source);
+        return statement;
     }
 }
