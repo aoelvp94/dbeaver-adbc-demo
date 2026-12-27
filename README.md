@@ -9,7 +9,8 @@ Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at 
 ## Layout
 
 - `plugin/org.jkiss.dbeaver.ext.adbc/`: plugin sources (no jars). `arrow/` is the JNI connection, Arrow-to-Java value mapping and `GetObjects` parser; `model/` is the DBeaver data source, session, statement, result set and navigator objects.
-- `dbeaver-adbc-plugin.patch`: `git` diff against `d1c64ba` (plugin sources plus one `<module>` line in `plugins/pom.xml`). The patch does not include `lib/*.jar` or `icons/`.
+- `plugin/org.jkiss.dbeaver.ext.adbc.ui/`: the connection page, in its own bundle like DBeaver's other `.ui` plugins.
+- `dbeaver-adbc-plugin.patch`: `git` diff against `d1c64ba` (plugin sources plus two `<module>` lines in `plugins/pom.xml`). The patch does not include `lib/*.jar` or `icons/`.
 - `bench/`: harness sources, `run_bench.sh`, `report.py`, results (`BENCH.md`, `bench.json`, `parity-*.json`).
 - `screenshots/`: SQL editor grid, navigator, and table editor taken from a local CE build under Xvfb, plus `table-editor-macos.png` from a native macOS build.
 - `scripts/fetch-plugin-libs.sh`: downloads the Arrow / ADBC Java jars into `lib/` (Maven Central).
@@ -33,14 +34,31 @@ cp -a /path/to/dbeaver-adbc-demo/plugin/org.jkiss.dbeaver.ext.adbc/icons \
       dbeaver/plugins/org.jkiss.dbeaver.ext.adbc/lib
 
 export JAVA_HOME="${JAVA_HOME:-$(dirname $(dirname $(readlink -f $(which java))))}"
-# plugin only (seconds once the p2 cache is warm)
+# both plugins and the DBeaver modules they need (seconds once the p2 cache is warm)
+P=:org.jkiss.dbeaver
 mvn -f dbeaver/product/aggregate/pom.xml -B -T3 -DskipTests \
-    -pl :org.jkiss.utils,:org.jkiss.dbeaver.model,:org.jkiss.dbeaver.ext.adbc package
+    -pl :org.jkiss.utils,$P.model,$P.model.nio,$P.model.rcp,$P.registry,$P.ui,$P.ui.navigator,$P.ui.editors.base,$P.ui.editors.connection,$P.ext.adbc,$P.ext.adbc.ui \
+    package
 # full CE product (a few minutes)
 mvn -f dbeaver/product/aggregate/pom.xml -B -T2 -DskipTests -Pproduct-dbeaver-ce package
 ```
 
-After the product build, drop the plugin jar into the CE distribution and register it in `configuration/org.eclipse.equinox.simpleconfigurator/bundles.info` (see `scripts/install-plugin.sh`). Example connection string:
+After the product build, install both plugin jars. The script copies a jar into the CE distribution and registers it in `configuration/org.eclipse.equinox.simpleconfigurator/bundles.info`:
+
+```bash
+for p in org.jkiss.dbeaver.ext.adbc org.jkiss.dbeaver.ext.adbc.ui; do
+  scripts/install-plugin.sh /path/to/dbeaver/plugins/$p/target/$p-1.0.0-SNAPSHOT.jar /path/to/dbeaver-ce
+done
+```
+
+## Connect
+
+In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
+
+- DuckDB and SQLite: the database file (or `:memory:`) and the driver library, for example `libduckdb.dylib`. Without a library, the ADBC driver manager looks for an installed driver named `duckdb` or `sqlite`.
+- Custom: the database URI, the driver library or the name of an installed driver, and the user and password. The driver's entrypoint and the name of the option that takes the URI are optional.
+
+Other ADBC options go in the "Driver properties" tab. A connection string on the command line works too:
 
 ```text
 ./dbeaver -con "driver=adbc_duckdb|name=DuckDB via ADBC|database=/path/to/bench.duckdb|prop.adbc.driver=/path/to/libduckdb.so|connect=true|openConsole=true"
@@ -50,17 +68,19 @@ After the product build, drop the plugin jar into the CE distribution and regist
 
 ### PostgreSQL
 
-Use `adbc_custom` with the library from the [`adbc-driver-postgresql`](https://pypi.org/project/adbc-driver-postgresql/) wheel (`adbc_driver_postgresql/libadbc_driver_postgresql.so`; tested with 1.13.0 on macOS arm64 and PostgreSQL 15):
+Use the custom driver (`adbc_custom`) with the library from the [`adbc-driver-postgresql`](https://pypi.org/project/adbc-driver-postgresql/) wheel (`adbc_driver_postgresql/libadbc_driver_postgresql.so`; tested with 1.13.0 on macOS arm64 and PostgreSQL 15):
 
 ```text
 ./dbeaver -con "driver=adbc_custom|name=PostgreSQL via ADBC|database=postgresql://user@host:5432/db|prop.adbc.driver=/path/to/libadbc_driver_postgresql.so|connect=true|openConsole=true"
 ```
 
+The driver takes the user and password only in the URI, so for `postgresql://` addresses the plugin adds the ones from the form to it.
+
 The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore sets `adbc.postgresql.use_copy` to `false`. This also makes `SHOW` and `EXPLAIN` work, but the driver then reads the whole result into memory before the first row appears. When DBeaver asks for a page of rows (200 by default), the plugin therefore runs a plain query as `SELECT * FROM (...) q LIMIT n`. Exports, and queries that contain words like `INSERT`, `UPDATE` or `INTO` (even in a string or a name), still read everything first. `local.bench.Postgres <driver library> <uri>` checks this. With the driver from the macOS arm64 wheel (1.13.0), which was compiled without optimization, the plugin is not faster than JDBC: reading all rows is level on numeric columns and about 0.7x–0.8x the speed on mixed ones. With the same driver compiled with `-O3` it is 1.07x–1.33x as fast as JDBC ([numbers](bench/BENCH.md#postgresql)).
 
 ### macOS (Apple Silicon)
 
-`adbc-driver-jni` 0.25.0 ships `libadbc_driver_jni.dylib` for `aarch_64`, so the plugin runs natively. `bench/fetch-native.sh` picks the DuckDB and SQLite drivers for the current OS and architecture (`libduckdb.dylib`; the SQLite wheel keeps the `.so` name on macOS). The CE build writes `DBeaver.app` under `dbeaver/product/community/target/products/org.jkiss.dbeaver.core.product/macosx/cocoa/aarch64/`; install the plugin into it with `scripts/install-plugin.sh <plugin-jar> <DBeaver.app>`.
+`adbc-driver-jni` 0.25.0 ships `libadbc_driver_jni.dylib` for `aarch_64`, so the plugin runs natively. `bench/fetch-native.sh` picks the DuckDB and SQLite drivers for the current OS and architecture (`libduckdb.dylib`; the SQLite wheel keeps the `.so` name on macOS). The CE build writes `DBeaver.app` under `dbeaver/product/community/target/products/org.jkiss.dbeaver.core.product/macosx/cocoa/aarch64/`; install both plugins into it with `scripts/install-plugin.sh <plugin-jar> <DBeaver.app>`.
 
 ```bash
 bench/fetch-native.sh
@@ -129,7 +149,7 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 
 ## Known gaps
 
-- No `.ui` connection wizard page; connections are opened with a connection string or driver properties.
+- DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
 - The Data tab is read-only, and its SQL uses double-quoted names and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
 - Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, or PostgreSQL `json` and `xml`. A condition typed into the filter bar in the database's own syntax does.
 - No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
