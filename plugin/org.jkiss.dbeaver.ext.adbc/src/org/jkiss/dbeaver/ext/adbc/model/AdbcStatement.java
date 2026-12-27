@@ -23,6 +23,7 @@ import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
+import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 import org.jkiss.dbeaver.model.exec.DBCException;
 import org.jkiss.dbeaver.model.exec.DBCResultSet;
@@ -44,9 +45,12 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     // Not allowed in a subquery, or several statements. May also match in a string or a name; the query then runs as is
     private static final Pattern NOT_IN_SUBQUERY = Pattern.compile(
         ";|\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE)\\b", Pattern.CASE_INSENSITIVE);
+    // Limits that a query may already have, and locks, which come after a limit. May also match in a string or a name
+    private static final Pattern HAS_LIMIT = Pattern.compile("\\b(?:LIMIT|TOP|OFFSET|FETCH|FOR)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
 
     private final String query;
+    private final String queryId = AdbcNativeConnection.newId();
     // Read by the thread that cancels
     private volatile org.apache.arrow.adbc.core.AdbcStatement statement;
     private volatile boolean cancelled;
@@ -78,12 +82,14 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         try {
             return getSession().getDataSource().executeExclusively(this, adbc -> {
                 getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
-                statement = getSession().getDataSource().createNativeStatement();
-                statement.setSqlQuery(getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit) : query);
+                statement = getSession().getDataSource().createNativeStatement(queryId);
+                statement.setSqlQuery(
+                    getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit)
+                        : getSession().getDataSource().isLimitAppended() ? appendLimit(query, offset, limit) : query);
                 return null;
             }, adbc -> {
                 queryResult = statement.executeQuery();
-                fields = queryResult.getReader().getVectorSchemaRoot().getSchema().getFields();
+                fields = getSession().getDataSource().describe(query, queryResult.getReader().getVectorSchemaRoot().getSchema().getFields());
                 batches = new AdbcBatches(queryResult.getReader());
                 if (getSession().getDataSource().isResultBuffered()
                     && fields.stream().anyMatch(PostgresTypes::isMoney)) {
@@ -113,6 +119,21 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         }
         // The line break ends a trailing comment
         return "SELECT * FROM (" + body + "\n) q LIMIT " + (Math.max(offset, 0) + limit);
+    }
+
+    /**
+     * Adds the row limit at the end of a Redshift, Trino or Spark query. The Redshift driver receives all rows of a result
+     * before it closes it, Spark collects them before it sends the first one, and with Trino the plugin may have to keep the
+     * rest of a result in memory. They do not promise to keep the order of a subquery, so the query must not become one. A query that may
+     * already have a limit is returned unchanged.
+     */
+    @NotNull
+    static String appendLimit(@NotNull String query, long offset, long limit) {
+        String body = QUERY_END.matcher(query).replaceFirst("");
+        if (limit <= 0 || !SELECT_START.matcher(body).matches() || NOT_IN_SUBQUERY.matcher(body).find() || HAS_LIMIT.matcher(body).find()) {
+            return query;
+        }
+        return body + "\nLIMIT " + (Math.max(offset, 0) + limit);
     }
 
     @Nullable
@@ -176,7 +197,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     void cancelNative() throws AdbcException {
         org.apache.arrow.adbc.core.AdbcStatement current = statement;
         if (current != null) {
-            current.cancel();
+            getSession().getDataSource().cancelNative(current, queryId);
         }
     }
 

@@ -34,8 +34,10 @@ import org.apache.arrow.vector.util.Text;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.sql.Types;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -46,6 +48,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Converts Arrow vectors into the Java objects DBeaver value handlers expect.
@@ -210,7 +213,9 @@ public final class ArrowValues {
         } else if (vector instanceof LargeVarBinaryVector v) {
             return v::get;
         } else if (vector instanceof FixedSizeBinaryVector v) {
-            return v::get;
+            return isUuid(v.getField()) ? row -> uuid(v.get(row)) : v::get;
+        } else if (vector instanceof DurationVector v && isMariaDBTime(v.getField())) {
+            return row -> time(v.getObject(row));
         } else if (vector instanceof DateDayVector v) {
             return row -> LocalDate.ofEpochDay(v.get(row));
         } else if (vector instanceof DateMilliVector v) {
@@ -289,6 +294,29 @@ public final class ArrowValues {
         return value.bitLength() < 64 ? (Object) value.longValue() : value;
     }
 
+    /** The drivers of ClickHouse and Trino return the 16 bytes of a UUID. */
+    private static boolean isUuid(Field field) {
+        return field.getType() instanceof ArrowType.FixedSizeBinary type && type.getByteWidth() == 16
+            && "arrow.uuid".equals(field.getMetadata().get("ARROW:extension:name"))
+            && PostgresTypes.textType(field) == null; // converted there
+    }
+
+    private static String uuid(byte[] bytes) {
+        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+        return new UUID(buffer.getLong(), buffer.getLong()).toString();
+    }
+
+    /** A MariaDB TIME can be negative or longer than a day, so it is not a Java time. This is its text in MariaDB. */
+    private static boolean isMariaDBTime(Field field) {
+        return field.getType() instanceof ArrowType.Duration && "time_duration".equals(field.getMetadata().get("mariadb.native_type"));
+    }
+
+    private static String time(Duration value) {
+        Duration time = value.abs();
+        String text = String.format("%s%02d:%02d:%02d", value.isNegative() ? "-" : "", time.toHours(), time.toMinutesPart(), time.toSecondsPart());
+        return time.getNano() == 0 ? text : text + String.format(".%06d", time.getNano() / 1000);
+    }
+
     private static ArrowColumnReader timestampReader(TimeStampVector v) {
         ArrowType.Timestamp type = (ArrowType.Timestamp) v.getField().getType();
         TimeUnit unit = type.getUnit();
@@ -348,6 +376,14 @@ public final class ArrowValues {
             return simple("money", Types.DECIMAL, "NUMERIC");
         } else if (isMySQLBit(field)) {
             return simple("BIT", Types.BIGINT, "NUMERIC");
+        } else if (isUuid(field)) {
+            return simple("UUID", Types.OTHER, "STRING");
+        } else if (isMariaDBTime(field)) {
+            return simple("TIME", Types.OTHER, "STRING");
+        }
+        ArrowColumnType clickHouseType = ClickHouseTypes.columnType(field);
+        if (clickHouseType != null) {
+            return clickHouseType;
         }
         return switch (type.getTypeID()) {
             case Bool -> simple("BOOLEAN", Types.BOOLEAN, "BOOLEAN");
@@ -386,7 +422,7 @@ public final class ArrowValues {
         };
     }
 
-    private static ArrowColumnType simple(String name, int sqlType, String kind) {
+    static ArrowColumnType simple(String name, int sqlType, String kind) {
         return new ArrowColumnType(name, sqlType, kind, null, null, 0);
     }
 }

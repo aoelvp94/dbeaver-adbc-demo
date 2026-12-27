@@ -353,10 +353,10 @@ index 0000000..28ecac3
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
 new file mode 100644
-index 0000000..e7a0ea2
+index 0000000..1951553
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,176 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
@@ -438,6 +438,73 @@ index 0000000..e7a0ea2
 +                    categories="sql,analytic">
 +                    <parameter name="adbc.driver" value="databricks"/>
 +                    <parameter name="adbc.login-hint" value="Password: an access token. Leave it empty to sign in with the browser. The user name is not used."/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_redshift"
++                    label="Redshift (ADBC)"
++                    description="Amazon Redshift through Columnar's ADBC driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="redshift://host:5439/database"
++                    customDriverLoader="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="redshift"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_mariadb"
++                    label="MariaDB (ADBC)"
++                    description="MariaDB through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="mariadb://host:3306/database"
++                    customDriverLoader="true"
++                    categories="sql">
++                    <parameter name="adbc.driver" value="mariadb"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_clickhouse"
++                    label="ClickHouse (ADBC)"
++                    description="ClickHouse through its official ADBC driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="http://host:8123/?database=default"
++                    customDriverLoader="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="clickhouse"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_datafusion"
++                    label="DataFusion (ADBC)"
++                    description="Apache DataFusion, embedded, through its ADBC driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    customDriverLoader="true"
++                    embedded="true"
++                    anonymous="true"
++                    categories="embedded,analytic">
++                    <parameter name="adbc.driver" value="datafusion"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_trino"
++                    label="Trino (ADBC)"
++                    description="Trino through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="trino://user@host:8080/catalog?SSL=false"
++                    customDriverLoader="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="trino"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_spark"
++                    label="Spark (ADBC)"
++                    description="Apache Spark through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="spark://host:15002?api=connect&amp;auth_type=none&amp;tls=false"
++                    customDriverLoader="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="spark"/>
 +                    <parameter name="adbc.database-option" value="uri"/>
 +                </driver>
 +                <driver
@@ -587,10 +654,10 @@ index 0000000..6d3399d
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..2239ada
+index 0000000..39835ed
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,433 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -619,12 +686,20 @@ index 0000000..2239ada
 +import org.apache.arrow.memory.BufferAllocator;
 +import org.apache.arrow.memory.RootAllocator;
 +import org.apache.arrow.vector.BigIntVector;
++import org.apache.arrow.vector.FieldVector;
 +import org.apache.arrow.vector.VectorSchemaRoot;
 +import org.apache.arrow.vector.ipc.ArrowReader;
++import org.apache.arrow.vector.types.pojo.Field;
 +
 +import java.io.IOException;
++import java.time.ZoneId;
++import java.time.ZoneOffset;
++import java.util.ArrayList;
 +import java.util.HashMap;
++import java.util.LinkedHashMap;
++import java.util.List;
 +import java.util.Map;
++import java.util.UUID;
 +
 +/**
 + * Owns the allocator, database and connection handles of one native ADBC driver instance.
@@ -647,12 +722,28 @@ index 0000000..2239ada
 +     */
 +    private static final TypedKey<String> MYSQL_ZERO_DATES =
 +        new TypedKey<>("mysql.query.zero_datetime_behavior", String.class);
++    private static final TypedKey<String> MARIADB_ZERO_DATES =
++        new TypedKey<>("mariadb.query.zero_datetime_behavior", String.class);
++
++    /**
++     * Statement options of the ClickHouse driver. It uses one session per connection, and ClickHouse refuses a query
++     * while another one runs in the same session, so each statement gets its own.
++     */
++    private static final TypedKey<String> CLICKHOUSE_SESSION = new TypedKey<>("clickhouse.client.session_id", String.class);
++    private static final TypedKey<String> CLICKHOUSE_QUERY = new TypedKey<>("clickhouse.client.query_id", String.class);
++    // JSON and other types without an Arrow type as text. Older servers do not know the setting
++    private static final TypedKey<String> CLICKHOUSE_OTHER_TYPES =
++        new TypedKey<>("clickhouse.setting.output_format_arrow_unsupported_types", String.class);
 +
 +    private final BufferAllocator allocator;
 +    private final AdbcDatabase database;
 +    private final AdbcConnection connection;
 +    private final boolean postgresql;
-+    private final boolean mysql;
++    // The option of the MySQL or MariaDB driver, or null for other drivers
++    private final TypedKey<String> zeroDates;
++    private final boolean clickHouse;
++    private boolean clickHouseText;
++    private ZoneId clickHouseZone = ZoneOffset.UTC;
 +    private String productName;
 +    private String productVersion;
 +    private long rowLimit;
@@ -662,8 +753,10 @@ index 0000000..2239ada
 +        this.database = database;
 +        this.connection = connection;
 +        this.postgresql = supportsOption(connection, POSTGRESQL_USE_COPY, "false");
-+        this.mysql = !postgresql && supportsOption(connection, MYSQL_ZERO_DATES, "convert_to_null");
-+        readInfo();
++        this.zeroDates = postgresql ? null
++            : supportsOption(connection, MYSQL_ZERO_DATES, "convert_to_null") ? MYSQL_ZERO_DATES
++            : supportsOption(connection, MARIADB_ZERO_DATES, "convert_to_null") ? MARIADB_ZERO_DATES : null;
++        this.clickHouse = !postgresql && zeroDates == null && supportsOption(connection, CLICKHOUSE_SESSION, newId());
 +    }
 +
 +    /**
@@ -681,7 +774,21 @@ index 0000000..2239ada
 +                params.put(OPTION_ENTRYPOINT, entrypoint);
 +            }
 +            database = new JniDriver(allocator).open(params);
-+            return new AdbcNativeConnection(allocator, database, database.connect());
++            AdbcNativeConnection result = new AdbcNativeConnection(allocator, database, database.connect());
++            try {
++                if (result.clickHouse) {
++                    result.readClickHouseInfo();
++                } else {
++                    result.readInfo();
++                    if (result.isSpark()) {
++                        result.ping();
++                    }
++                }
++            } catch (AdbcException | RuntimeException e) {
++                closeQuietly(result.connection);
++                throw e;
++            }
++            return result;
 +        } catch (AdbcException | RuntimeException e) {
 +            closeQuietly(database);
 +            allocator.close();
@@ -705,11 +812,39 @@ index 0000000..2239ada
 +    }
 +
 +    /**
-+     * True for the MySQL driver. It streams one result at a time: other work on the connection ends an open result early,
++     * True for the MySQL and MariaDB drivers. They stream one result at a time: other work on the connection ends an open result early,
 +     * without an error.
 +     */
 +    public boolean isMySQL() {
-+        return mysql;
++        return zeroDates != null;
++    }
++
++    public boolean isClickHouse() {
++        return clickHouse;
++    }
++
++    /** True for the Trino driver. Other work on the connection ends an open result early, without an error. */
++    public boolean isTrino() {
++        return "Trino".equals(productName);
++    }
++
++    /** True for the Redshift driver. It refuses other work on the connection while a result is open. */
++    public boolean isRedshift() {
++        return "Amazon Redshift".equals(productName);
++    }
++
++    public boolean isSpark() {
++        return "Apache Spark".equals(productName);
++    }
++
++    /** True for the Spark driver with the Thrift protocol of HiveServer2. */
++    public boolean isSparkThrift() {
++        return isSpark() && productVersion != null && productVersion.contains("HiveServer2");
++    }
++
++    /** True if an open result has to be read into memory before other work starts on the connection. */
++    public boolean isSingleResult() {
++        return isMySQL() || isRedshift() || isTrino();
 +    }
 +
 +    /** The name of the database product, or null if the driver does not know it. */
@@ -723,13 +858,13 @@ index 0000000..2239ada
 +    }
 +
 +    /**
-+     * Limits the rows of the queries that follow, on MySQL only: closing a result there reads all of its rows, and a
++     * Limits the rows of the queries that follow, on MySQL and MariaDB only: closing a result there reads all of its rows, and a
 +     * query with two columns of the same name does not work as a subquery. A LIMIT in the query has priority.
 +     *
 +     * @param limit 0 for no limit
 +     */
 +    public void limitRows(long limit) throws AdbcException {
-+        if (!mysql || limit == rowLimit) {
++        if (!isMySQL() || limit == rowLimit) {
 +            return;
 +        }
 +        try (AdbcStatement statement = connection.createStatement()) {
@@ -740,6 +875,18 @@ index 0000000..2239ada
 +            throw e;
 +        } catch (Exception e) {
 +            throw new IllegalStateException(e);
++        }
++    }
++
++    /** The Spark driver connects with the first query, so without one a wrong address or login would show only later. */
++    private void ping() throws AdbcException {
++        try (AdbcStatement statement = connection.createStatement()) {
++            statement.setSqlQuery("SELECT 1");
++            statement.executeQuery().close();
++        } catch (AdbcException e) {
++            throw e;
++        } catch (Exception e) {
++            throw AdbcException.io(e.getMessage()).withCause(e);
 +        }
 +    }
 +
@@ -769,13 +916,28 @@ index 0000000..2239ada
 +     * Creates a statement whose result stays valid while other statements run on the connection.
 +     */
 +    public AdbcStatement createStatement() throws AdbcException {
++        return createStatement(newId());
++    }
++
++    /**
++     * As {@link #createStatement()}.
++     *
++     * @param queryId for {@link #killQuery}; only ClickHouse uses it
++     */
++    public AdbcStatement createStatement(String queryId) throws AdbcException {
 +        AdbcStatement statement = connection.createStatement();
-+        if (postgresql || mysql) {
++        if (postgresql || isMySQL() || clickHouse) {
 +            try {
 +                if (postgresql) {
 +                    statement.setOption(POSTGRESQL_USE_COPY, "false");
++                } else if (clickHouse) {
++                    statement.setOption(CLICKHOUSE_SESSION, newId());
++                    statement.setOption(CLICKHOUSE_QUERY, queryId);
++                    if (clickHouseText) {
++                        statement.setOption(CLICKHOUSE_OTHER_TYPES, "text");
++                    }
 +                } else {
-+                    statement.setOption(MYSQL_ZERO_DATES, "convert_to_null");
++                    statement.setOption(zeroDates, "convert_to_null");
 +                }
 +            } catch (AdbcException | RuntimeException e) {
 +                closeQuietly(statement);
@@ -803,6 +965,93 @@ index 0000000..2239ada
 +            throw e;
 +        } catch (Exception e) {
 +            throw new IOException(e);
++        }
++    }
++
++    public static String newId() {
++        return UUID.randomUUID().toString();
++    }
++
++    /** The ClickHouse driver connects with the first query, and does not tell the version. */
++    private void readClickHouseInfo() throws AdbcException {
++        List<String> row = readClickHouse(
++            "SELECT version(), timezone(), toString(count()) FROM system.settings WHERE name = 'output_format_arrow_unsupported_types'").get(0);
++        productName = "ClickHouse";
++        productVersion = row.get(0);
++        clickHouseZone = ZoneId.of(row.get(1));
++        clickHouseText = !"0".equals(row.get(2));
++    }
++
++    /** Reads a result that has only text columns. */
++    private List<List<String>> readClickHouse(String query) throws AdbcException {
++        try (AdbcStatement statement = createStatement()) {
++            statement.setSqlQuery(query);
++            List<List<String>> rows = new ArrayList<>();
++            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
++                ArrowReader reader = result.getReader();
++                while (reader.loadNextBatch()) {
++                    VectorSchemaRoot root = reader.getVectorSchemaRoot();
++                    for (int row = 0; row < root.getRowCount(); row++) {
++                        List<String> values = new ArrayList<>();
++                        for (FieldVector vector : root.getFieldVectors()) {
++                            values.add(String.valueOf(vector.getObject(row)));
++                        }
++                        rows.add(values);
++                    }
++                }
++            }
++            return rows;
++        } catch (AdbcException e) {
++            throw e;
++        } catch (Exception e) {
++            throw AdbcException.io(e.getMessage()).withCause(e);
++        }
++    }
++
++    /** The ClickHouse driver does not list objects. A database is a catalog without schemas, as for MySQL. */
++    public List<AdbcObjects.CatalogInfo> readClickHouseTables() throws AdbcException {
++        Map<String, List<AdbcObjects.TableInfo>> tables = new LinkedHashMap<>();
++        for (List<String> row : readClickHouse("SELECT name FROM system.databases WHERE name != 'INFORMATION_SCHEMA' ORDER BY name")) {
++            tables.put(row.get(0), new ArrayList<>());
++        }
++        for (List<String> row : readClickHouse(
++            "SELECT database, name, if(engine LIKE '%View', 'VIEW', 'TABLE') FROM system.tables WHERE NOT is_temporary ORDER BY database, name")) {
++            List<AdbcObjects.TableInfo> database = tables.get(row.get(0));
++            if (database != null) {
++                database.add(new AdbcObjects.TableInfo(row.get(1), row.get(2)));
++            }
++        }
++        List<AdbcObjects.CatalogInfo> result = new ArrayList<>();
++        tables.forEach((name, list) -> result.add(new AdbcObjects.CatalogInfo(name, List.of(new AdbcObjects.SchemaInfo("", list)))));
++        return result;
++    }
++
++    /**
++     * Adds the ClickHouse types to the columns of a query. Arrow has only the numbers of a DateTime, an IPv4 or an Enum.
++     * Returns the columns unchanged for other drivers, or if ClickHouse cannot describe the query.
++     */
++    public List<Field> describe(String query, List<Field> fields) {
++        if (!clickHouse || fields.stream().noneMatch(ClickHouseTypes::isAmbiguous)) {
++            return fields;
++        }
++        try {
++            // The line break ends a trailing comment
++            List<List<String>> columns = readClickHouse("DESCRIBE TABLE (" + query + "\n)");
++            return ClickHouseTypes.addTypes(fields, columns, clickHouseZone);
++        } catch (AdbcException e) {
++            return fields;
++        }
++    }
++
++    /** The ClickHouse driver cannot cancel, so this asks the server to stop the query. */
++    public void killQuery(String queryId) throws AdbcException {
++        try (AdbcConnection other = database.connect(); AdbcStatement statement = other.createStatement()) {
++            statement.setSqlQuery("KILL QUERY WHERE query_id = '" + queryId + "' ASYNC");
++            statement.executeUpdate();
++        } catch (AdbcException e) {
++            throw e;
++        } catch (Exception e) {
++            throw AdbcException.io(e.getMessage()).withCause(e);
 +        }
 +    }
 +
@@ -1024,10 +1273,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..6bc90fc
+index 0000000..75ec0e6
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,428 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1064,8 +1313,10 @@ index 0000000..6bc90fc
 +
 +import java.math.BigDecimal;
 +import java.math.BigInteger;
++import java.nio.ByteBuffer;
 +import java.nio.charset.StandardCharsets;
 +import java.sql.Types;
++import java.time.Duration;
 +import java.time.Instant;
 +import java.time.LocalDate;
 +import java.time.LocalDateTime;
@@ -1076,6 +1327,7 @@ index 0000000..6bc90fc
 +import java.util.ArrayList;
 +import java.util.List;
 +import java.util.Map;
++import java.util.UUID;
 +
 +/**
 + * Converts Arrow vectors into the Java objects DBeaver value handlers expect.
@@ -1240,7 +1492,9 @@ index 0000000..6bc90fc
 +        } else if (vector instanceof LargeVarBinaryVector v) {
 +            return v::get;
 +        } else if (vector instanceof FixedSizeBinaryVector v) {
-+            return v::get;
++            return isUuid(v.getField()) ? row -> uuid(v.get(row)) : v::get;
++        } else if (vector instanceof DurationVector v && isMariaDBTime(v.getField())) {
++            return row -> time(v.getObject(row));
 +        } else if (vector instanceof DateDayVector v) {
 +            return row -> LocalDate.ofEpochDay(v.get(row));
 +        } else if (vector instanceof DateMilliVector v) {
@@ -1319,6 +1573,29 @@ index 0000000..6bc90fc
 +        return value.bitLength() < 64 ? (Object) value.longValue() : value;
 +    }
 +
++    /** The drivers of ClickHouse and Trino return the 16 bytes of a UUID. */
++    private static boolean isUuid(Field field) {
++        return field.getType() instanceof ArrowType.FixedSizeBinary type && type.getByteWidth() == 16
++            && "arrow.uuid".equals(field.getMetadata().get("ARROW:extension:name"))
++            && PostgresTypes.textType(field) == null; // converted there
++    }
++
++    private static String uuid(byte[] bytes) {
++        ByteBuffer buffer = ByteBuffer.wrap(bytes);
++        return new UUID(buffer.getLong(), buffer.getLong()).toString();
++    }
++
++    /** A MariaDB TIME can be negative or longer than a day, so it is not a Java time. This is its text in MariaDB. */
++    private static boolean isMariaDBTime(Field field) {
++        return field.getType() instanceof ArrowType.Duration && "time_duration".equals(field.getMetadata().get("mariadb.native_type"));
++    }
++
++    private static String time(Duration value) {
++        Duration time = value.abs();
++        String text = String.format("%s%02d:%02d:%02d", value.isNegative() ? "-" : "", time.toHours(), time.toMinutesPart(), time.toSecondsPart());
++        return time.getNano() == 0 ? text : text + String.format(".%06d", time.getNano() / 1000);
++    }
++
 +    private static ArrowColumnReader timestampReader(TimeStampVector v) {
 +        ArrowType.Timestamp type = (ArrowType.Timestamp) v.getField().getType();
 +        TimeUnit unit = type.getUnit();
@@ -1378,6 +1655,14 @@ index 0000000..6bc90fc
 +            return simple("money", Types.DECIMAL, "NUMERIC");
 +        } else if (isMySQLBit(field)) {
 +            return simple("BIT", Types.BIGINT, "NUMERIC");
++        } else if (isUuid(field)) {
++            return simple("UUID", Types.OTHER, "STRING");
++        } else if (isMariaDBTime(field)) {
++            return simple("TIME", Types.OTHER, "STRING");
++        }
++        ArrowColumnType clickHouseType = ClickHouseTypes.columnType(field);
++        if (clickHouseType != null) {
++            return clickHouseType;
 +        }
 +        return switch (type.getTypeID()) {
 +            case Bool -> simple("BOOLEAN", Types.BOOLEAN, "BOOLEAN");
@@ -1416,8 +1701,195 @@ index 0000000..6bc90fc
 +        };
 +    }
 +
-+    private static ArrowColumnType simple(String name, int sqlType, String kind) {
++    static ArrowColumnType simple(String name, int sqlType, String kind) {
 +        return new ArrowColumnType(name, sqlType, kind, null, null, 0);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ClickHouseTypes.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ClickHouseTypes.java
+new file mode 100644
+index 0000000..3e296c4
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ClickHouseTypes.java
+@@ -0,0 +1,181 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.vector.types.pojo.ArrowType;
++import org.apache.arrow.vector.types.pojo.Field;
++import org.apache.arrow.vector.types.pojo.FieldType;
++
++import java.math.BigInteger;
++import java.net.InetAddress;
++import java.net.UnknownHostException;
++import java.sql.Types;
++import java.time.Instant;
++import java.time.OffsetDateTime;
++import java.time.ZoneId;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.function.UnaryOperator;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * ClickHouse types that arrive as plain numbers or bytes: DateTime, Enum, IPv4, IPv6 and the 128 and 256-bit integers.
++ * Arrow does not tell them apart from real numbers, so {@link #addTypes} puts the name of the type, which the server
++ * gives, into the column's metadata.
++ */
++public final class ClickHouseTypes {
++
++    private static final String TYPE = "clickhouse.type";
++    private static final String ZONE = "clickhouse.zone";
++    private static final Pattern WRAPPED = Pattern.compile("(?:Nullable|LowCardinality)\\((.*)\\)", Pattern.DOTALL);
++    private static final Pattern ARRAY = Pattern.compile("Array\\((.*)\\)", Pattern.DOTALL);
++    private static final Pattern DATE_TIME = Pattern.compile("DateTime(?:\\('([^']+)'\\))?");
++    private static final Pattern BIG_INTEGER = Pattern.compile("(U?)Int(?:128|256)");
++    private static final Pattern ENUM_VALUE = Pattern.compile("'((?:[^'\\\\]|\\\\.)*)' = (-?\\d+)", Pattern.DOTALL);
++
++    private ClickHouseTypes() {
++    }
++
++    /** True if the Arrow type can stand for one of these ClickHouse types. */
++    static boolean isAmbiguous(Field field) {
++        ArrowType type = field.getType();
++        if (type instanceof ArrowType.Int integer) {
++            return integer.getIsSigned() ? integer.getBitWidth() <= 16 : integer.getBitWidth() == 32;
++        } else if (type instanceof ArrowType.FixedSizeBinary bytes) {
++            return bytes.getByteWidth() == 16 || bytes.getByteWidth() == 32;
++        }
++        return type instanceof ArrowType.List && field.getChildren().stream().anyMatch(ClickHouseTypes::isAmbiguous);
++    }
++
++    /**
++     * @param columns name and type of each column
++     * @param zone time zone of DateTime columns that have none
++     */
++    static List<Field> addTypes(List<Field> fields, List<List<String>> columns, ZoneId zone) {
++        if (columns.size() != fields.size()) {
++            return fields;
++        }
++        List<Field> result = new ArrayList<>();
++        for (int i = 0; i < fields.size(); i++) {
++            Field field = fields.get(i);
++            Map<String, String> metadata = new HashMap<>(field.getMetadata());
++            metadata.put(TYPE, columns.get(i).get(1));
++            metadata.put(ZONE, zone.getId());
++            result.add(new Field(
++                field.getName(),
++                new FieldType(field.isNullable(), field.getType(), field.getDictionary(), metadata),
++                field.getChildren()));
++        }
++        return result;
++    }
++
++    /** Converts the values of a column, except NULL, to what the ClickHouse type stands for. Null if there is nothing to convert. */
++    public static UnaryOperator<Object> converter(Field field) {
++        String type = field.getMetadata().get(TYPE);
++        return type == null ? null : converter(type, field.getMetadata().get(ZONE));
++    }
++
++    private static UnaryOperator<Object> converter(String fullType, String serverZone) {
++        String type = unwrap(fullType);
++        Matcher array = ARRAY.matcher(type);
++        if (array.matches()) {
++            UnaryOperator<Object> element = converter(array.group(1), serverZone);
++            return element == null ? null : list -> {
++                List<Object> result = new ArrayList<>();
++                for (Object value : (List<?>) list) {
++                    result.add(value == null ? null : element.apply(value));
++                }
++                return result;
++            };
++        }
++        Matcher dateTime = DATE_TIME.matcher(type);
++        if (dateTime.matches()) {
++            ZoneId zone = ZoneId.of(dateTime.group(1) == null ? serverZone : dateTime.group(1));
++            return value -> OffsetDateTime.ofInstant(Instant.ofEpochSecond(((Number) value).longValue()), zone);
++        }
++        Matcher bigInteger = BIG_INTEGER.matcher(type);
++        if (bigInteger.matches()) {
++            boolean unsigned = !bigInteger.group(1).isEmpty();
++            return value -> {
++                byte[] bytes = reverse((byte[]) value);
++                return unsigned ? new BigInteger(1, bytes) : new BigInteger(bytes);
++            };
++        }
++        if (type.equals("IPv4")) {
++            return value -> {
++                long address = ((Number) value).longValue();
++                return (address >> 24 & 255) + "." + (address >> 16 & 255) + "." + (address >> 8 & 255) + "." + (address & 255);
++            };
++        } else if (type.equals("IPv6")) {
++            return value -> {
++                try {
++                    return InetAddress.getByAddress((byte[]) value).getHostAddress();
++                } catch (UnknownHostException e) {
++                    throw new IllegalArgumentException(e);
++                }
++            };
++        } else if (isEnum(type)) {
++            Map<Integer, String> names = new HashMap<>();
++            Matcher matcher = ENUM_VALUE.matcher(type);
++            while (matcher.find()) {
++                names.put(Integer.valueOf(matcher.group(2)), matcher.group(1).replaceAll("(?s)\\\\(.)", "$1"));
++            }
++            return value -> names.getOrDefault(((Number) value).intValue(), value.toString());
++        }
++        return null;
++    }
++
++    /** Null if the Arrow type says it. */
++    static ArrowColumnType columnType(Field field) {
++        String type = field.getMetadata().get(TYPE);
++        if (type == null) {
++            return null;
++        }
++        type = unwrap(type);
++        if (DATE_TIME.matcher(type).matches()) {
++            return ArrowValues.simple("TIMESTAMP WITH TIME ZONE", Types.TIMESTAMP_WITH_TIMEZONE, "DATETIME");
++        } else if (BIG_INTEGER.matcher(type).matches()) {
++            return ArrowValues.simple(type.toUpperCase(Locale.ROOT), Types.DECIMAL, "NUMERIC");
++        } else if (type.startsWith("IPv")) {
++            return ArrowValues.simple(type, Types.OTHER, "STRING");
++        } else if (isEnum(type)) {
++            return ArrowValues.simple("ENUM", Types.VARCHAR, "STRING");
++        }
++        return null;
++    }
++
++    private static boolean isEnum(String type) {
++        return type.startsWith("Enum8(") || type.startsWith("Enum16(");
++    }
++
++    private static String unwrap(String type) {
++        Matcher matcher = WRAPPED.matcher(type);
++        return matcher.matches() ? unwrap(matcher.group(1)) : type;
++    }
++
++    private static byte[] reverse(byte[] bytes) {
++        byte[] result = new byte[bytes.length];
++        for (int i = 0; i < bytes.length; i++) {
++            result[i] = bytes[bytes.length - 1 - i];
++        }
++        return result;
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/NestedMap.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/NestedMap.java
@@ -1956,6 +2428,89 @@ index 0000000..aab5de7
 +        return null;
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBackslashDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBackslashDialect.java
+new file mode 100644
+index 0000000..de3215e
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBackslashDialect.java
+@@ -0,0 +1,77 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.sql.SQLConstants;
++import org.jkiss.utils.ArrayUtils;
++import org.jkiss.utils.CommonUtils;
++
++/** For Redshift and ClickHouse: a backslash in a string is an escape character. */
++public class AdbcBackslashDialect extends AdbcDialect {
++
++    private static final String[] EXECUTE_KEYWORDS = {"CALL"};
++    private static final String[] NON_TRANSACTION_KEYWORDS = ArrayUtils.concatArrays(
++        NON_TRANSACTIONAL_KEYWORDS, new String[]{SQLConstants.KEYWORD_EXPLAIN, "DESCRIBE", "DESC"});
++
++    private final String name;
++
++    AdbcBackslashDialect(@NotNull String name) {
++        this.name = name;
++    }
++
++    @NotNull
++    @Override
++    public String getDialectName() {
++        return name;
++    }
++
++    @NotNull
++    @Override
++    public String escapeString(@NotNull String string) {
++        return string.replace("\\", "\\\\").replace("'", "''");
++    }
++
++    @NotNull
++    @Override
++    public String unEscapeString(@Nullable String string) {
++        return CommonUtils.notEmpty(string).replace("''", "'").replaceAll("\\\\(.)", "$1");
++    }
++
++    @Override
++    public boolean isEscapeBackslash() {
++        return true;
++    }
++
++    @Override
++    public char getStringEscapeCharacter() {
++        return '\\';
++    }
++
++    @NotNull
++    @Override
++    public String[] getExecuteKeywords() {
++        return EXECUTE_KEYWORDS;
++    }
++
++    @NotNull
++    @Override
++    public String[] getNonTransactionKeywords() {
++        return NON_TRANSACTION_KEYWORDS;
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java
 new file mode 100644
 index 0000000..8850852
@@ -2212,6 +2767,42 @@ index 0000000..3f44404
 +
 +    @Override
 +    public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) {
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcClickHouseDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcClickHouseDialect.java
+new file mode 100644
+index 0000000..2ed43d5
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcClickHouseDialect.java
+@@ -0,0 +1,30 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++/** What differs in ClickHouse: backslashes in strings, and long numbers. */
++public class AdbcClickHouseDialect extends AdbcBackslashDialect {
++
++    AdbcClickHouseDialect() {
++        super("ClickHouse");
++    }
++
++    @Override
++    protected boolean isLongNumberQuoted() {
++        return true;
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentBytes.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcContentBytes.java
@@ -2501,12 +3092,52 @@ index 0000000..0add624
 +        }
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataFusionDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataFusionDialect.java
+new file mode 100644
+index 0000000..94ef011
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataFusionDialect.java
+@@ -0,0 +1,34 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++
++/** What differs in DataFusion: long numbers. */
++public class AdbcDataFusionDialect extends AdbcDialect {
++
++    @NotNull
++    @Override
++    public String getDialectName() {
++        return "DataFusion";
++    }
++
++    @Override
++    protected boolean isLongNumberQuoted() {
++        return true;
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..d5b7ee4
+index 0000000..2370775
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,701 @@
+@@ -0,0 +1,755 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2528,6 +3159,7 @@ index 0000000..d5b7ee4
 +import org.apache.arrow.adbc.core.AdbcConnection;
 +import org.apache.arrow.adbc.core.AdbcException;
 +import org.apache.arrow.adbc.core.AdbcStatusCode;
++import org.apache.arrow.vector.types.pojo.Field;
 +import org.jkiss.code.NotNull;
 +import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
@@ -2654,7 +3286,7 @@ index 0000000..d5b7ee4
 +            database = addCredentials(database, user, password);
 +        } else if (DATABRICKS_URI.matcher(database).lookingAt()) {
 +            database = addDatabricksLogin(database, password, options);
-+            dialect = new AdbcDatabricksDialect();
++            dialect = new AdbcDatabricksDialect("Databricks");
 +        } else {
 +            if (!user.isEmpty()) {
 +                options.put("username", user);
@@ -2676,9 +3308,24 @@ index 0000000..d5b7ee4
 +                "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
 +                exposed ? null : e);
 +        }
++        if (connection.isSparkThrift()) {
++            close();
++            throw new DBException(
++                "The Spark ADBC driver returns at most 65536 rows over Thrift, without an error. Connect with Spark Connect instead (api=connect).");
++        }
 +        info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion());
 +        if (connection.isMySQL()) {
 +            dialect = new AdbcMySQLDialect();
++        } else if (connection.isRedshift()) {
++            dialect = new AdbcBackslashDialect("Redshift");
++        } else if (connection.isClickHouse()) {
++            dialect = new AdbcClickHouseDialect();
++        } else if (connection.isTrino()) {
++            dialect = new AdbcTrinoDialect();
++        } else if (connection.isSpark()) {
++            dialect = new AdbcDatabricksDialect("Spark");
++        } else if ("Apache DataFusion".equals(connection.getProductName())) {
++            dialect = new AdbcDataFusionDialect();
 +        }
 +    }
 +
@@ -2756,6 +3403,32 @@ index 0000000..d5b7ee4
 +        return connection != null && connection.isResultBuffered();
 +    }
 +
++    /** True if a row limit goes at the end of the query. */
++    boolean isLimitAppended() {
++        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark());
++    }
++
++    boolean isTrino() {
++        return connection != null && connection.isTrino();
++    }
++
++    boolean isClickHouse() {
++        return connection != null && connection.isClickHouse();
++    }
++
++    @NotNull
++    List<Field> describe(@NotNull String query, @NotNull List<Field> fields) {
++        return connection.describe(query, fields);
++    }
++
++    void cancelNative(@NotNull org.apache.arrow.adbc.core.AdbcStatement statement, @NotNull String queryId) throws AdbcException {
++        if (isClickHouse()) {
++            connection.killQuery(queryId);
++        } else {
++            statement.cancel();
++        }
++    }
++
 +    void limitRows(long limit) throws AdbcException {
 +        connection.limitRows(limit);
 +    }
@@ -2766,10 +3439,16 @@ index 0000000..d5b7ee4
 +
 +    @NotNull
 +    org.apache.arrow.adbc.core.AdbcStatement createNativeStatement() throws DBCException, AdbcException {
++        return createNativeStatement(AdbcNativeConnection.newId());
++    }
++
++    /** @param queryId for {@link #cancelNative} */
++    @NotNull
++    org.apache.arrow.adbc.core.AdbcStatement createNativeStatement(@NotNull String queryId) throws DBCException, AdbcException {
 +        if (connection == null) {
 +            throw new DBCException("ADBC connection is closed");
 +        }
-+        return connection.createStatement();
++        return connection.createStatement(queryId);
 +    }
 +
 +    /**
@@ -2840,6 +3519,9 @@ index 0000000..d5b7ee4
 +                    finished(statement);
 +                }
 +            }
++            if (!hasRows && statement.isCancelled()) {
++                throw new DBCException("Query cancelled"); // the Redshift driver ends the result without an error
++            }
 +            return hasRows;
 +        } finally {
 +            setStatements(null, unfinishedStatement);
@@ -2848,12 +3530,13 @@ index 0000000..d5b7ee4
 +    }
 +
 +    /**
-+     * The MySQL driver sends one result at a time and drops the rest of it, without an error, when anything else runs
-+     * on the connection. An interrupt during this stops the unfinished statement.
++     * The MySQL, MariaDB and Trino drivers send one result at a time and drop the rest of it, without an error, when
++     * anything else runs on the connection. The Redshift driver refuses the other work. An interrupt during this stops the unfinished
++     * statement.
 +     */
 +    private void saveUnfinishedResult() {
 +        AdbcStatement unfinished = unfinishedStatement;
-+        if (unfinished != null && connection != null && connection.isMySQL()) {
++        if (unfinished != null && connection != null && connection.isSingleResult()) {
 +            unfinished.saveResult();
 +        }
 +    }
@@ -2861,13 +3544,13 @@ index 0000000..d5b7ee4
 +    /**
 +     * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
 +     * statement is cancelled, this interrupts it first. The MySQL driver receives all remaining rows, so this always
-+     * interrupts it if there are any.
++     * interrupts it if there are any. The Redshift driver receives them too and has no way to stop, so other work waits.
 +     */
 +    void closeResult(@NotNull AdbcStatement statement, @NotNull AdbcBatches result) {
 +        boolean locked = false;
-+        boolean mysql = connection != null && connection.isMySQL();
++        boolean single = connection != null && connection.isSingleResult();
 +        try {
-+            if (statement.isCancelled() || mysql) {
++            if (statement.isCancelled() || single) {
 +                if (statement.isCancelled()) {
 +                    interrupt(statement);
 +                }
@@ -2875,7 +3558,7 @@ index 0000000..d5b7ee4
 +                while (!locked && unfinishedStatement == statement) {
 +                    locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
 +                }
-+                if (locked && mysql && unfinishedStatement == statement && !statement.isCancelled() && hasMoreRows(result)) {
++                if (locked && connection.isMySQL() && unfinishedStatement == statement && !statement.isCancelled() && hasMoreRows(result)) {
 +                    interrupt(statement);
 +                }
 +            }
@@ -3163,9 +3846,11 @@ index 0000000..d5b7ee4
 +                List<AdbcCatalog> result = catalogs;
 +                if (result == null) {
 +                    result = new ArrayList<>();
-+                    // The Databricks driver runs a query for each schema to list tables, so a schema reads its own when opened
++                    // The Databricks and Spark drivers run queries for each schema to list tables, so a schema reads its own when opened
 +                    boolean lazy = dialect instanceof AdbcDatabricksDialect;
-+                    for (AdbcObjects.CatalogInfo catalogInfo : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc)) {
++                    List<AdbcObjects.CatalogInfo> infos = isClickHouse() ? connection.readClickHouseTables()
++                        : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc);
++                    for (AdbcObjects.CatalogInfo catalogInfo : infos) {
 +                        result.add(new AdbcCatalog(this, catalogInfo));
 +                    }
 +                    catalogs = result;
@@ -3347,10 +4032,10 @@ index 0000000..add9b70
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
 new file mode 100644
-index 0000000..f240635
+index 0000000..5db28b9
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,104 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3375,7 +4060,7 @@ index 0000000..f240635
 +import org.jkiss.utils.ArrayUtils;
 +import org.jkiss.utils.CommonUtils;
 +
-+/** What differs in Databricks: names in backticks, and strings in single or double quotes with backslash escapes. */
++/** What differs in Databricks and Spark: names in backticks, and strings in single or double quotes with backslash escapes. */
 +public class AdbcDatabricksDialect extends AdbcDialect {
 +
 +    private static final String[][] IDENTIFIER_QUOTES = {{"`", "`"}};
@@ -3384,10 +4069,16 @@ index 0000000..f240635
 +    private static final String[] NON_TRANSACTION_KEYWORDS = ArrayUtils.concatArrays(
 +        NON_TRANSACTIONAL_KEYWORDS, new String[]{SQLConstants.KEYWORD_EXPLAIN, "DESCRIBE", "DESC"});
 +
++    private final String name;
++
++    AdbcDatabricksDialect(@NotNull String name) {
++        this.name = name;
++    }
++
 +    @NotNull
 +    @Override
 +    public String getDialectName() {
-+        return "Databricks";
++        return name;
 +    }
 +
 +    @Nullable
@@ -3451,10 +4142,10 @@ index 0000000..f240635
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
 new file mode 100644
-index 0000000..3f192e9
+index 0000000..412fdfd
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,70 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3478,6 +4169,8 @@ index 0000000..3f192e9
 +import org.jkiss.dbeaver.model.impl.sql.BasicSQLDialect;
 +import org.jkiss.dbeaver.model.struct.DBSTypedObject;
 +
++import java.math.BigDecimal;
++import java.math.BigInteger;
 +import java.util.regex.Pattern;
 +
 +public class AdbcDialect extends BasicSQLDialect {
@@ -3497,12 +4190,20 @@ index 0000000..3f192e9
 +        return true;
 +    }
 +
++    /** True if the database reads a long number as a double, which loses digits, but a string as the type of the column. */
++    protected boolean isLongNumberQuoted() {
++        return false;
++    }
++
 +    /** Dates, times and other values that are not numbers or booleans need quotes in a filter. */
 +    @NotNull
 +    @Override
 +    public String escapeScriptValue(DBSTypedObject attribute, @NotNull Object value, @NotNull String strValue) {
 +        if ("money".equals(attribute.getTypeName())) {
 +            return getQuotedString(strValue); // PostgreSQL does not compare it with a number
++        }
++        if (isLongNumberQuoted() && (value instanceof BigDecimal || value instanceof BigInteger)) {
++            return getQuotedString(strValue);
 +        }
 +        if (value instanceof Boolean || value instanceof Number && !strValue.contains("N") && !strValue.contains("Inf")
 +            || attribute.getDataKind() == DBPDataKind.BINARY || isQuotedString(strValue)) {
@@ -3681,10 +4382,10 @@ index 0000000..4e05d44
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
 new file mode 100644
-index 0000000..e43fe84
+index 0000000..97cd3d6
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,219 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3711,10 +4412,12 @@ index 0000000..e43fe84
 +import org.jkiss.dbeaver.model.data.DBDValueMeta;
 +import org.jkiss.dbeaver.model.exec.*;
 +import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
++import org.jkiss.dbeaver.ext.adbc.arrow.ClickHouseTypes;
 +import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 +
 +import java.util.ArrayList;
 +import java.util.List;
++import java.util.function.UnaryOperator;
 +
 +/**
 + * Forward-only result set over an Arrow stream: batches are loaded on demand and split into chunks of rows. Each
@@ -3787,6 +4490,12 @@ index 0000000..e43fe84
 +            if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
 +                for (int row = 0; row < values.length; row++) {
 +                    values[row] = PostgresTypes.money(values[row], moneyScale);
++                }
++            }
++            UnaryOperator<Object> clickHouse = ClickHouseTypes.converter(attributes.get(index).getArrowField());
++            if (clickHouse != null) {
++                for (int row = 0; row < values.length; row++) {
++                    values[row] = values[row] == null ? null : clickHouse.apply(values[row]);
 +                }
 +            }
 +        }
@@ -4121,10 +4830,10 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..adcc54c
+index 0000000..d18506d
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,223 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -4150,6 +4859,7 @@ index 0000000..adcc54c
 +import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
 +import org.jkiss.dbeaver.Log;
++import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 +import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 +import org.jkiss.dbeaver.model.exec.DBCException;
 +import org.jkiss.dbeaver.model.exec.DBCResultSet;
@@ -4171,9 +4881,12 @@ index 0000000..adcc54c
 +    // Not allowed in a subquery, or several statements. May also match in a string or a name; the query then runs as is
 +    private static final Pattern NOT_IN_SUBQUERY = Pattern.compile(
 +        ";|\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE)\\b", Pattern.CASE_INSENSITIVE);
++    // Limits that a query may already have, and locks, which come after a limit. May also match in a string or a name
++    private static final Pattern HAS_LIMIT = Pattern.compile("\\b(?:LIMIT|TOP|OFFSET|FETCH|FOR)\\b", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
 +
 +    private final String query;
++    private final String queryId = AdbcNativeConnection.newId();
 +    // Read by the thread that cancels
 +    private volatile org.apache.arrow.adbc.core.AdbcStatement statement;
 +    private volatile boolean cancelled;
@@ -4205,12 +4918,14 @@ index 0000000..adcc54c
 +        try {
 +            return getSession().getDataSource().executeExclusively(this, adbc -> {
 +                getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
-+                statement = getSession().getDataSource().createNativeStatement();
-+                statement.setSqlQuery(getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit) : query);
++                statement = getSession().getDataSource().createNativeStatement(queryId);
++                statement.setSqlQuery(
++                    getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit)
++                        : getSession().getDataSource().isLimitAppended() ? appendLimit(query, offset, limit) : query);
 +                return null;
 +            }, adbc -> {
 +                queryResult = statement.executeQuery();
-+                fields = queryResult.getReader().getVectorSchemaRoot().getSchema().getFields();
++                fields = getSession().getDataSource().describe(query, queryResult.getReader().getVectorSchemaRoot().getSchema().getFields());
 +                batches = new AdbcBatches(queryResult.getReader());
 +                if (getSession().getDataSource().isResultBuffered()
 +                    && fields.stream().anyMatch(PostgresTypes::isMoney)) {
@@ -4240,6 +4955,21 @@ index 0000000..adcc54c
 +        }
 +        // The line break ends a trailing comment
 +        return "SELECT * FROM (" + body + "\n) q LIMIT " + (Math.max(offset, 0) + limit);
++    }
++
++    /**
++     * Adds the row limit at the end of a Redshift, Trino or Spark query. The Redshift driver receives all rows of a result
++     * before it closes it, Spark collects them before it sends the first one, and with Trino the plugin may have to keep the
++     * rest of a result in memory. They do not promise to keep the order of a subquery, so the query must not become one. A query that may
++     * already have a limit is returned unchanged.
++     */
++    @NotNull
++    static String appendLimit(@NotNull String query, long offset, long limit) {
++        String body = QUERY_END.matcher(query).replaceFirst("");
++        if (limit <= 0 || !SELECT_START.matcher(body).matches() || NOT_IN_SUBQUERY.matcher(body).find() || HAS_LIMIT.matcher(body).find()) {
++            return query;
++        }
++        return body + "\nLIMIT " + (Math.max(offset, 0) + limit);
 +    }
 +
 +    @Nullable
@@ -4303,7 +5033,7 @@ index 0000000..adcc54c
 +    void cancelNative() throws AdbcException {
 +        org.apache.arrow.adbc.core.AdbcStatement current = statement;
 +        if (current != null) {
-+            current.cancel();
++            getSession().getDataSource().cancelNative(current, queryId);
 +        }
 +    }
 +
@@ -4329,10 +5059,10 @@ index 0000000..adcc54c
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
 new file mode 100644
-index 0000000..79f58c5
+index 0000000..c9d90f5
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,282 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -4457,7 +5187,8 @@ index 0000000..79f58c5
 +                    String catalogName = schema.getParentObject().getName();
 +                    Schema arrowSchema;
 +                    try {
-+                        arrowSchema = adbc.getTableSchema(
++                        // The ClickHouse driver reads only the default database, and has no types such as DateTime
++                        arrowSchema = getDataSource().isClickHouse() ? readResultSchema() : adbc.getTableSchema(
 +                            catalogName.isEmpty() ? null : catalogName,
 +                            schema.getName().isEmpty() ? null : schema.getName(),
 +                            name);
@@ -4485,10 +5216,11 @@ index 0000000..79f58c5
 +
 +    @NotNull
 +    private Schema readResultSchema() throws Exception {
++        String query = "SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0";
 +        try (AdbcStatement statement = getDataSource().createNativeStatement()) {
-+            statement.setSqlQuery("SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0");
++            statement.setSqlQuery(query);
 +            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
-+                return result.getReader().getVectorSchemaRoot().getSchema();
++                return new Schema(getDataSource().describe(query, result.getReader().getVectorSchemaRoot().getSchema().getFields()));
 +            }
 +        }
 +    }
@@ -4551,8 +5283,12 @@ index 0000000..79f58c5
 +        // The database applies the limit. Without it, the PostgreSQL driver reads the whole table before the first row,
 +        // and DuckDB computes all of an unread result when the next query starts.
 +        if (maxRows > 0) {
++            boolean trino = getDataSource().isTrino(); // needs the offset first
++            if (firstRow > 0 && trino) {
++                query.append("\nOFFSET ").append(firstRow);
++            }
 +            query.append("\nLIMIT ").append(maxRows);
-+            if (firstRow > 0) {
++            if (firstRow > 0 && !trino) {
 +                query.append(" OFFSET ").append(firstRow);
 +            }
 +        }
@@ -4759,6 +5495,58 @@ index 0000000..acf7351
 +    @Override
 +    public AdbcDataSource getDataSource() {
 +        return table.getDataSource();
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTrinoDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTrinoDialect.java
+new file mode 100644
+index 0000000..9bdd645
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTrinoDialect.java
+@@ -0,0 +1,46 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.dbeaver.model.DBPDataKind;
++import org.jkiss.dbeaver.model.struct.DBSTypedObject;
++
++/** Trino does not compare dates, times and UUIDs with strings. The literals need their type. */
++public class AdbcTrinoDialect extends AdbcDialect {
++
++    @NotNull
++    @Override
++    public String getDialectName() {
++        return "Trino";
++    }
++
++    @NotNull
++    @Override
++    public String getTypeCastClause(@NotNull DBSTypedObject attribute, @NotNull String expression, boolean isInCondition) {
++        if (!isQuotedString(expression)) {
++            return expression;
++        } else if ("UUID".equals(attribute.getTypeName())) {
++            return "UUID " + expression;
++        } else if (attribute.getDataKind() != DBPDataKind.DATETIME) {
++            return expression;
++        }
++        // Java writes 2024-02-29T13:45:30+09:00, Trino reads 2024-02-29 13:45:30 +09:00
++        String value = expression.replaceFirst("(\\d)T(\\d)", "$1 $2").replaceFirst("(\\d:[\\d:.]*)(Z|[+-]\\d\\d:\\d\\d)'$", "$1 $2'");
++        return attribute.getTypeName().replaceFirst(" .*", "") + " " + value;
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcValueHandlerProvider.java

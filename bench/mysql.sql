@@ -1,5 +1,5 @@
--- Tables for TableData with MySQL. Usage: mysql -u root -p < mysql.sql. Creates the database adbc_types.
-CREATE DATABASE adbc_types; USE adbc_types; SET time_zone='+00:00', cte_max_recursion_depth=2000000;
+-- Tables for TableData with MySQL or MariaDB. Usage: mysql -u root -p < mysql.sql. Creates the database adbc_types.
+SET NAMES utf8mb4; CREATE DATABASE adbc_types; USE adbc_types; SET time_zone='+00:00'; /*!80000 SET cte_max_recursion_depth=2000000 */; /*M!100600 SET max_recursive_iterations=2000000 */;
 CREATE TABLE types_all (id INT PRIMARY KEY, ti TINYINT, tu TINYINT UNSIGNED, si SMALLINT, su SMALLINT UNSIGNED, mi MEDIUMINT, mu MEDIUMINT UNSIGNED,
  iu INT UNSIGNED, bi BIGINT, bu BIGINT UNSIGNED, bo BOOLEAN, de DECIMAL(10,2), dl DECIMAL(38,10), dx DECIMAL(65,30), f FLOAT, d DOUBLE, b1 BIT(1), b12 BIT(12),
  da DATE, dt DATETIME, dt3 DATETIME(3), dt6 DATETIME(6), ts TIMESTAMP NULL, ts6 TIMESTAMP(6) NULL, t TIME, t6 TIME(6), y YEAR,

@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_databricks`, `adbc_custom`. The native driver libraries are not included.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -56,8 +56,10 @@ done
 In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
 
 - DuckDB and SQLite: the database file (or `:memory:`) and the driver library, for example `libduckdb.dylib`. Without a library, the ADBC driver manager looks for an installed driver named `duckdb` or `sqlite`.
-- MySQL: the database URI, the user and password, and the driver library (see [MySQL](#mysql)).
+- MySQL and MariaDB: the database URI, the user and password, and the driver library (see [MySQL](#mysql)).
 - Databricks: the address of a SQL warehouse and the driver library; sign in with the browser or a token (see [Databricks](#databricks)).
+- Redshift: the endpoint, the user and password, and the driver library (see [Redshift](#redshift)).
+- ClickHouse, Trino, Spark and DataFusion: see [below](#clickhouse-trino-spark-and-datafusion).
 - Custom: the database URI, the driver library or the name of an installed driver, and the user and password. The driver's entrypoint and the name of the option that takes the URI are optional.
 
 Other ADBC options go in the "Driver properties" tab. A connection string on the command line works too:
@@ -82,7 +84,7 @@ The driver streams results with `COPY` by default, and PostgreSQL allows one `CO
 
 ### MySQL
 
-Choose MySQL and use a URI such as `mysql://host:3306/database`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/mysql/) (Apache 2.0). Either install it with `dbc install mysql` and leave the library field empty, or choose the library file. Tested with driver 0.9.0 on macOS arm64 and MySQL 8.4, with the library file. MariaDB has its own driver, which is not tested.
+Choose MySQL and use a URI such as `mysql://host:3306/database`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/mysql/) (Apache 2.0). Either install it with `dbc install mysql` and leave the library field empty, or choose the library file. Tested with driver 0.9.0 on macOS arm64 and MySQL 8.4, with the library file.
 
 ```text
 ./dbeaver -con "driver=adbc_mysql|name=MySQL via ADBC|database=mysql://host:3306/db|user=me|prop.adbc.driver=/path/to/libadbc_driver_mysql.dylib|connect=true|openConsole=true"
@@ -97,6 +99,8 @@ What the plugin does differently for this driver:
 - Names go in backticks, and backslashes in filter values are escaped.
 
 `local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. The speed compared with JDBC has not been measured.
+
+MariaDB has its [own driver](https://docs.adbc-drivers.org/drivers/mariadb/), which behaves the same way and gets the same treatment. Choose MariaDB and use a URI such as `mariadb://host:3306/database`. Tested with driver 0.2.0 on macOS arm64 and MariaDB 11.4, with the same checks. A `TIME` below 0 or from 24 hours on works there.
 
 ### Databricks
 
@@ -116,6 +120,47 @@ What the plugin does differently for this driver:
 - Names go in backticks, and quotes in filter values are escaped with a backslash, as some Databricks versions read `'it''s'` as `its`.
 
 `local.bench.Databricks <driver library> <uri>` checks this. It only reads, and may open the browser twice to sign in. The speed has not been measured.
+
+### Redshift
+
+**Not tested with a real Redshift yet.** The driver ran against a local PostgreSQL that stood in for one, which cannot check listing schemas and tables.
+
+Choose Redshift and use `redshift://<endpoint>:5439/<database>`, with the user and password in the form. The driver is [Columnar's](https://docs.adbc-drivers.org/drivers/redshift/). It is free to use but not open source. Its version was 1.11.0.
+
+- The driver refuses other work on a connection while a result is open, so the plugin reads the rest of that result into memory first.
+- It receives all rows of a result before it closes it, so the plugin adds `LIMIT` to a query that has none.
+- Backslashes in filter values are escaped.
+
+`local.bench.Redshift <driver library> <uri>` checks this.
+
+### ClickHouse, Trino, Spark and DataFusion
+
+| Database | URI | Tested on macOS arm64 with |
+|---|---|---|
+| [ClickHouse](https://docs.adbc-drivers.org/drivers/clickhouse/) | `http://host:8123/?database=default` | driver 0.1.2, ClickHouse 26.12 |
+| [Trino](https://docs.adbc-drivers.org/drivers/trino/) | `trino://user@host:8080/catalog?SSL=false` | driver 0.9.0, Trino 484 |
+| [Spark](https://docs.adbc-drivers.org/drivers/spark/) | `spark://host:15002?api=connect&auth_type=none&tls=false` | driver 0.5.0, Spark Connect 4.3 |
+| [DataFusion](https://docs.adbc-drivers.org/drivers/datafusion/) | none, it runs inside DBeaver | driver 0.30.0 |
+
+Install the drivers with `dbc install <name>` or choose the library file. `SSL=false` and `tls=false` are for servers without encryption: leave them out for the others. Logins with a password were tested only with ClickHouse.
+
+What the plugin does differently for ClickHouse:
+
+- The driver uses one ClickHouse session per connection, and ClickHouse refuses a second query in a session while one runs. The plugin gives each query its own session. So `SET`, `USE` and temporary tables do not last until the next query: put `SETTINGS` in the query and the database in the URI.
+- The driver does not list databases and tables, so the plugin reads them from `system.databases` and `system.tables`.
+- `DateTime`, `Enum`, `IPv4`, `IPv6` and 128 and 256-bit integers arrive as plain numbers or bytes. The plugin asks the server for the column types with `DESCRIBE` and converts them, also in arrays, but not in maps and tuples. `JSON` arrives as text.
+- The driver cannot cancel. The plugin cancels with `KILL QUERY`, which needs that permission.
+- Long numbers in filter values go in quotes, as ClickHouse would round them. This also applies to DataFusion.
+
+For Trino, an open result is read into memory before other work, as for MySQL, and queries without a limit get one. Dates, times and UUIDs in filters get their type, as in `DATE '2024-02-29'`. For Spark, names, strings, limits and the list of tables work as described for Databricks and Redshift.
+
+The plugin refuses Spark's Thrift protocol (`api=thrift+binary` or `thrift+http`, HiveServer2). In the tests with Spark 4.3, over `thrift+binary`, the driver returned only the first 65,536 rows of a result, without an error.
+
+DataFusion starts empty. To read a file, run for example `SELECT * FROM '/path/to/file.parquet'` or `CREATE EXTERNAL TABLE t STORED AS PARQUET LOCATION '/path/to/file.parquet'`.
+
+`local.bench.Servers clickhouse|trino|spark|datafusion <driver library> <uri>` checks this. `bench/clickhouse.sql`, `trino.sql`, `spark.sql` and `datafusion.sql` have tables for `local.bench.TableData server <driver library> <uri>`. The speed has not been measured.
+
+chDB is not in the list: its driver (26.12.0) crashed the whole Java process, which would close DBeaver.
 
 ### macOS (Apple Silicon)
 
@@ -189,12 +234,14 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 ## Known gaps
 
 - DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
-- The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL and Databricks) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
-- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, or MySQL `JSON`. A condition typed into the filter bar in the database's own syntax does.
+- The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
+- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.
 - No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
 - Databricks views show as tables, because the driver does not tell them apart. "Driver properties" do not work together with a token, as the driver accepts no other options next to a URI.
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
+- The same goes for DataFusion queries.
+- Trino maps, rows and `TIME WITH TIME ZONE` show in the format of the driver's language, such as `map[a:1]`. If the Trino server goes down, a query may wait instead of failing.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The PostgreSQL driver returns types without an Arrow equivalent in the server's binary format. The plugin converts `uuid`, `inet`, `cidr`, `macaddr`, `xml`, `bit`, `timetz`, `money` and the built-in range and multirange types (`tstzrange` in UTC). The others, such as `point`, `tsvector`, `jsonpath`, `pg_lsn`, `regclass`, arrays of ranges and your own range types, still show as raw bytes. Casting to `text` in the query shows them correctly.
 - A MySQL `TIME` below 0 or from 24 hours on (such as `-01:30:00`) makes the whole query fail, because the driver cannot convert it. Casting to `char` in the query shows it. MySQL spatial values show as raw bytes.

@@ -26,12 +26,20 @@ import org.apache.arrow.adbc.driver.jni.JniDriver;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.BigIntVector;
+import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
+import org.apache.arrow.vector.types.pojo.Field;
 
 import java.io.IOException;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Owns the allocator, database and connection handles of one native ADBC driver instance.
@@ -54,12 +62,28 @@ public final class AdbcNativeConnection implements AutoCloseable {
      */
     private static final TypedKey<String> MYSQL_ZERO_DATES =
         new TypedKey<>("mysql.query.zero_datetime_behavior", String.class);
+    private static final TypedKey<String> MARIADB_ZERO_DATES =
+        new TypedKey<>("mariadb.query.zero_datetime_behavior", String.class);
+
+    /**
+     * Statement options of the ClickHouse driver. It uses one session per connection, and ClickHouse refuses a query
+     * while another one runs in the same session, so each statement gets its own.
+     */
+    private static final TypedKey<String> CLICKHOUSE_SESSION = new TypedKey<>("clickhouse.client.session_id", String.class);
+    private static final TypedKey<String> CLICKHOUSE_QUERY = new TypedKey<>("clickhouse.client.query_id", String.class);
+    // JSON and other types without an Arrow type as text. Older servers do not know the setting
+    private static final TypedKey<String> CLICKHOUSE_OTHER_TYPES =
+        new TypedKey<>("clickhouse.setting.output_format_arrow_unsupported_types", String.class);
 
     private final BufferAllocator allocator;
     private final AdbcDatabase database;
     private final AdbcConnection connection;
     private final boolean postgresql;
-    private final boolean mysql;
+    // The option of the MySQL or MariaDB driver, or null for other drivers
+    private final TypedKey<String> zeroDates;
+    private final boolean clickHouse;
+    private boolean clickHouseText;
+    private ZoneId clickHouseZone = ZoneOffset.UTC;
     private String productName;
     private String productVersion;
     private long rowLimit;
@@ -69,8 +93,10 @@ public final class AdbcNativeConnection implements AutoCloseable {
         this.database = database;
         this.connection = connection;
         this.postgresql = supportsOption(connection, POSTGRESQL_USE_COPY, "false");
-        this.mysql = !postgresql && supportsOption(connection, MYSQL_ZERO_DATES, "convert_to_null");
-        readInfo();
+        this.zeroDates = postgresql ? null
+            : supportsOption(connection, MYSQL_ZERO_DATES, "convert_to_null") ? MYSQL_ZERO_DATES
+            : supportsOption(connection, MARIADB_ZERO_DATES, "convert_to_null") ? MARIADB_ZERO_DATES : null;
+        this.clickHouse = !postgresql && zeroDates == null && supportsOption(connection, CLICKHOUSE_SESSION, newId());
     }
 
     /**
@@ -88,7 +114,21 @@ public final class AdbcNativeConnection implements AutoCloseable {
                 params.put(OPTION_ENTRYPOINT, entrypoint);
             }
             database = new JniDriver(allocator).open(params);
-            return new AdbcNativeConnection(allocator, database, database.connect());
+            AdbcNativeConnection result = new AdbcNativeConnection(allocator, database, database.connect());
+            try {
+                if (result.clickHouse) {
+                    result.readClickHouseInfo();
+                } else {
+                    result.readInfo();
+                    if (result.isSpark()) {
+                        result.ping();
+                    }
+                }
+            } catch (AdbcException | RuntimeException e) {
+                closeQuietly(result.connection);
+                throw e;
+            }
+            return result;
         } catch (AdbcException | RuntimeException e) {
             closeQuietly(database);
             allocator.close();
@@ -112,11 +152,39 @@ public final class AdbcNativeConnection implements AutoCloseable {
     }
 
     /**
-     * True for the MySQL driver. It streams one result at a time: other work on the connection ends an open result early,
+     * True for the MySQL and MariaDB drivers. They stream one result at a time: other work on the connection ends an open result early,
      * without an error.
      */
     public boolean isMySQL() {
-        return mysql;
+        return zeroDates != null;
+    }
+
+    public boolean isClickHouse() {
+        return clickHouse;
+    }
+
+    /** True for the Trino driver. Other work on the connection ends an open result early, without an error. */
+    public boolean isTrino() {
+        return "Trino".equals(productName);
+    }
+
+    /** True for the Redshift driver. It refuses other work on the connection while a result is open. */
+    public boolean isRedshift() {
+        return "Amazon Redshift".equals(productName);
+    }
+
+    public boolean isSpark() {
+        return "Apache Spark".equals(productName);
+    }
+
+    /** True for the Spark driver with the Thrift protocol of HiveServer2. */
+    public boolean isSparkThrift() {
+        return isSpark() && productVersion != null && productVersion.contains("HiveServer2");
+    }
+
+    /** True if an open result has to be read into memory before other work starts on the connection. */
+    public boolean isSingleResult() {
+        return isMySQL() || isRedshift() || isTrino();
     }
 
     /** The name of the database product, or null if the driver does not know it. */
@@ -130,13 +198,13 @@ public final class AdbcNativeConnection implements AutoCloseable {
     }
 
     /**
-     * Limits the rows of the queries that follow, on MySQL only: closing a result there reads all of its rows, and a
+     * Limits the rows of the queries that follow, on MySQL and MariaDB only: closing a result there reads all of its rows, and a
      * query with two columns of the same name does not work as a subquery. A LIMIT in the query has priority.
      *
      * @param limit 0 for no limit
      */
     public void limitRows(long limit) throws AdbcException {
-        if (!mysql || limit == rowLimit) {
+        if (!isMySQL() || limit == rowLimit) {
             return;
         }
         try (AdbcStatement statement = connection.createStatement()) {
@@ -147,6 +215,18 @@ public final class AdbcNativeConnection implements AutoCloseable {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** The Spark driver connects with the first query, so without one a wrong address or login would show only later. */
+    private void ping() throws AdbcException {
+        try (AdbcStatement statement = connection.createStatement()) {
+            statement.setSqlQuery("SELECT 1");
+            statement.executeQuery().close();
+        } catch (AdbcException e) {
+            throw e;
+        } catch (Exception e) {
+            throw AdbcException.io(e.getMessage()).withCause(e);
         }
     }
 
@@ -176,13 +256,28 @@ public final class AdbcNativeConnection implements AutoCloseable {
      * Creates a statement whose result stays valid while other statements run on the connection.
      */
     public AdbcStatement createStatement() throws AdbcException {
+        return createStatement(newId());
+    }
+
+    /**
+     * As {@link #createStatement()}.
+     *
+     * @param queryId for {@link #killQuery}; only ClickHouse uses it
+     */
+    public AdbcStatement createStatement(String queryId) throws AdbcException {
         AdbcStatement statement = connection.createStatement();
-        if (postgresql || mysql) {
+        if (postgresql || isMySQL() || clickHouse) {
             try {
                 if (postgresql) {
                     statement.setOption(POSTGRESQL_USE_COPY, "false");
+                } else if (clickHouse) {
+                    statement.setOption(CLICKHOUSE_SESSION, newId());
+                    statement.setOption(CLICKHOUSE_QUERY, queryId);
+                    if (clickHouseText) {
+                        statement.setOption(CLICKHOUSE_OTHER_TYPES, "text");
+                    }
                 } else {
-                    statement.setOption(MYSQL_ZERO_DATES, "convert_to_null");
+                    statement.setOption(zeroDates, "convert_to_null");
                 }
             } catch (AdbcException | RuntimeException e) {
                 closeQuietly(statement);
@@ -210,6 +305,93 @@ public final class AdbcNativeConnection implements AutoCloseable {
             throw e;
         } catch (Exception e) {
             throw new IOException(e);
+        }
+    }
+
+    public static String newId() {
+        return UUID.randomUUID().toString();
+    }
+
+    /** The ClickHouse driver connects with the first query, and does not tell the version. */
+    private void readClickHouseInfo() throws AdbcException {
+        List<String> row = readClickHouse(
+            "SELECT version(), timezone(), toString(count()) FROM system.settings WHERE name = 'output_format_arrow_unsupported_types'").get(0);
+        productName = "ClickHouse";
+        productVersion = row.get(0);
+        clickHouseZone = ZoneId.of(row.get(1));
+        clickHouseText = !"0".equals(row.get(2));
+    }
+
+    /** Reads a result that has only text columns. */
+    private List<List<String>> readClickHouse(String query) throws AdbcException {
+        try (AdbcStatement statement = createStatement()) {
+            statement.setSqlQuery(query);
+            List<List<String>> rows = new ArrayList<>();
+            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
+                ArrowReader reader = result.getReader();
+                while (reader.loadNextBatch()) {
+                    VectorSchemaRoot root = reader.getVectorSchemaRoot();
+                    for (int row = 0; row < root.getRowCount(); row++) {
+                        List<String> values = new ArrayList<>();
+                        for (FieldVector vector : root.getFieldVectors()) {
+                            values.add(String.valueOf(vector.getObject(row)));
+                        }
+                        rows.add(values);
+                    }
+                }
+            }
+            return rows;
+        } catch (AdbcException e) {
+            throw e;
+        } catch (Exception e) {
+            throw AdbcException.io(e.getMessage()).withCause(e);
+        }
+    }
+
+    /** The ClickHouse driver does not list objects. A database is a catalog without schemas, as for MySQL. */
+    public List<AdbcObjects.CatalogInfo> readClickHouseTables() throws AdbcException {
+        Map<String, List<AdbcObjects.TableInfo>> tables = new LinkedHashMap<>();
+        for (List<String> row : readClickHouse("SELECT name FROM system.databases WHERE name != 'INFORMATION_SCHEMA' ORDER BY name")) {
+            tables.put(row.get(0), new ArrayList<>());
+        }
+        for (List<String> row : readClickHouse(
+            "SELECT database, name, if(engine LIKE '%View', 'VIEW', 'TABLE') FROM system.tables WHERE NOT is_temporary ORDER BY database, name")) {
+            List<AdbcObjects.TableInfo> database = tables.get(row.get(0));
+            if (database != null) {
+                database.add(new AdbcObjects.TableInfo(row.get(1), row.get(2)));
+            }
+        }
+        List<AdbcObjects.CatalogInfo> result = new ArrayList<>();
+        tables.forEach((name, list) -> result.add(new AdbcObjects.CatalogInfo(name, List.of(new AdbcObjects.SchemaInfo("", list)))));
+        return result;
+    }
+
+    /**
+     * Adds the ClickHouse types to the columns of a query. Arrow has only the numbers of a DateTime, an IPv4 or an Enum.
+     * Returns the columns unchanged for other drivers, or if ClickHouse cannot describe the query.
+     */
+    public List<Field> describe(String query, List<Field> fields) {
+        if (!clickHouse || fields.stream().noneMatch(ClickHouseTypes::isAmbiguous)) {
+            return fields;
+        }
+        try {
+            // The line break ends a trailing comment
+            List<List<String>> columns = readClickHouse("DESCRIBE TABLE (" + query + "\n)");
+            return ClickHouseTypes.addTypes(fields, columns, clickHouseZone);
+        } catch (AdbcException e) {
+            return fields;
+        }
+    }
+
+    /** The ClickHouse driver cannot cancel, so this asks the server to stop the query. */
+    public void killQuery(String queryId) throws AdbcException {
+        try (AdbcConnection other = database.connect(); AdbcStatement statement = other.createStatement()) {
+            statement.setSqlQuery("KILL QUERY WHERE query_id = '" + queryId + "' ASYNC");
+            statement.executeUpdate();
+        } catch (AdbcException e) {
+            throw e;
+        } catch (Exception e) {
+            throw AdbcException.io(e.getMessage()).withCause(e);
         }
     }
 
