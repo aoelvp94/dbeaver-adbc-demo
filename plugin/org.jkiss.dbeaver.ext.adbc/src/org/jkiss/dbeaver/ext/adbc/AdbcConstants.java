@@ -22,6 +22,8 @@ public final class AdbcConstants {
     public static final String PARAM_DRIVER = "adbc.driver";
     public static final String PARAM_ENTRYPOINT = "adbc.entrypoint";
     public static final String PARAM_DATABASE_OPTION = "adbc.database-option";
+    /** What the connection form says about the user name and password. */
+    public static final String PARAM_LOGIN_HINT = "adbc.login-hint";
 
     public static final String DEFAULT_DATABASE_OPTION = "uri";
 

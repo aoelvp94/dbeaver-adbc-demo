@@ -16,6 +16,9 @@
  */
 package org.jkiss.dbeaver.ext.adbc.model;
 
+import org.apache.arrow.adbc.core.AdbcException;
+import org.apache.arrow.adbc.core.AdbcStatement;
+import org.apache.arrow.adbc.core.AdbcStatusCode;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.jkiss.code.NotNull;
@@ -117,10 +120,18 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
                 List<AdbcTableColumn> result = columns;
                 if (result == null) {
                     String catalogName = schema.getParentObject().getName();
-                    Schema arrowSchema = adbc.getTableSchema(
-                        catalogName.isEmpty() ? null : catalogName,
-                        schema.getName().isEmpty() ? null : schema.getName(),
-                        name);
+                    Schema arrowSchema;
+                    try {
+                        arrowSchema = adbc.getTableSchema(
+                            catalogName.isEmpty() ? null : catalogName,
+                            schema.getName().isEmpty() ? null : schema.getName(),
+                            name);
+                    } catch (AdbcException e) {
+                        if (e.getStatus() != AdbcStatusCode.NOT_IMPLEMENTED) {
+                            throw e;
+                        }
+                        arrowSchema = readResultSchema(); // the Databricks driver
+                    }
                     result = new ArrayList<>();
                     int position = 1;
                     for (Field field : arrowSchema.getFields()) {
@@ -134,6 +145,16 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
             throw e;
         } catch (Exception e) {
             throw new DBCException("Error reading schema of table '" + name + "'", e);
+        }
+    }
+
+    @NotNull
+    private Schema readResultSchema() throws Exception {
+        try (AdbcStatement statement = getDataSource().createNativeStatement()) {
+            statement.setSqlQuery("SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0");
+            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
+                return result.getReader().getVectorSchemaRoot().getSchema();
+            }
         }
     }
 

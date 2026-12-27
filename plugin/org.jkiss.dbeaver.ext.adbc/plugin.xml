@@ -70,6 +70,18 @@
                     <parameter name="adbc.database-option" value="uri"/>
                 </driver>
                 <driver
+                    id="adbc_databricks"
+                    label="Databricks (ADBC)"
+                    description="Databricks SQL warehouses through the ADBC Driver Foundry driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="databricks://host:443/sql/1.0/warehouses/id"
+                    customDriverLoader="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="databricks"/>
+                    <parameter name="adbc.login-hint" value="Password: an access token. Leave it empty to sign in with the browser. The user name is not used."/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
                     id="adbc_custom"
                     label="Custom ADBC driver"
                     description="Any ADBC driver library or driver manifest installed with dbc"

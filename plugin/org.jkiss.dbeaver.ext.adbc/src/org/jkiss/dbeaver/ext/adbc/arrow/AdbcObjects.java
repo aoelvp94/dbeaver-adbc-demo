@@ -35,6 +35,9 @@ public final class AdbcObjects {
     public record TableInfo(String name, String type) {
     }
 
+    /**
+     * @param tables null if they were not read
+     */
     public record SchemaInfo(String name, List<TableInfo> tables) {
     }
 
@@ -45,8 +48,36 @@ public final class AdbcObjects {
     }
 
     public static List<CatalogInfo> readTables(AdbcConnection connection) throws AdbcException, IOException {
+        return read(connection, AdbcConnection.GetObjectsDepth.TABLES, null, null);
+    }
+
+    public static List<CatalogInfo> readSchemas(AdbcConnection connection) throws AdbcException, IOException {
+        return read(connection, AdbcConnection.GetObjectsDepth.DB_SCHEMAS, null, null);
+    }
+
+    /**
+     * Reads the tables of one schema. The names go to the driver as patterns, so they may match other schemas too.
+     */
+    public static List<TableInfo> readTables(AdbcConnection connection, String catalog, String schema) throws AdbcException, IOException {
+        List<TableInfo> result = new ArrayList<>();
+        for (CatalogInfo catalogInfo : read(connection, AdbcConnection.GetObjectsDepth.TABLES, catalog, schema)) {
+            for (SchemaInfo schemaInfo : catalogInfo.schemas()) {
+                if (catalog.equals(catalogInfo.name()) && schema.equals(schemaInfo.name()) && schemaInfo.tables() != null) {
+                    result.addAll(schemaInfo.tables());
+                }
+            }
+        }
+        return result;
+    }
+
+    private static List<CatalogInfo> read(
+        AdbcConnection connection,
+        AdbcConnection.GetObjectsDepth depth,
+        String catalogPattern,
+        String schemaPattern
+    ) throws AdbcException, IOException {
         List<CatalogInfo> result = new ArrayList<>();
-        try (ArrowReader reader = connection.getObjects(AdbcConnection.GetObjectsDepth.TABLES, null, null, null, null, null)) {
+        try (ArrowReader reader = connection.getObjects(depth, catalogPattern, schemaPattern, null, null, null)) {
             while (reader.loadNextBatch()) {
                 VectorSchemaRoot root = reader.getVectorSchemaRoot();
                 ArrowColumnReader catalogName = ArrowValues.reader(root.getVector("catalog_name"));
@@ -56,9 +87,9 @@ public final class AdbcObjects {
                     List<?> schemaList = schemas.isNull(row) ? List.of() : schemas.getObject(row);
                     for (Object schemaObj : schemaList) {
                         Map<?, ?> schema = (Map<?, ?>) schemaObj;
-                        List<TableInfo> tables = new ArrayList<>();
+                        List<TableInfo> tables = depth == AdbcConnection.GetObjectsDepth.TABLES ? new ArrayList<>() : null;
                         Object tableList = schema.get("db_schema_tables");
-                        if (tableList instanceof List<?> list) {
+                        if (tables != null && tableList instanceof List<?> list) {
                             for (Object tableObj : list) {
                                 Map<?, ?> table = (Map<?, ?>) tableObj;
                                 tables.add(new TableInfo(str(table.get("table_name")), str(table.get("table_type"))));

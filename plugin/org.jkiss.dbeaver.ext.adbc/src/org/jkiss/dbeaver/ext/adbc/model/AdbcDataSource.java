@@ -45,6 +45,7 @@ import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.utils.CommonUtils;
 
 import java.io.IOException;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -52,6 +53,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -62,6 +64,11 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     private static final Log log = Log.getLog(AdbcDataSource.class);
     private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
+    private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
+    private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
+    // Other parameters than these have no option of the same name
+    private static final Pattern DATABRICKS_PARTS = Pattern.compile(
+        "databricks://(?<host>[^/:?]+)(?::(?<port>\\d+))?(?<path>/[^?]*)(?:\\?(?<query>(?:catalog|schema)=[^&]*(?:&(?:catalog|schema)=[^&]*)*))?");
     private static final long LOCK_POLL_MS = 100;
     private static final long CANCEL_WAIT_MS = 1000;
 
@@ -136,6 +143,9 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         String password = CommonUtils.notEmpty(connectionInfo.getUserPassword());
         if (POSTGRESQL_URI.matcher(database).lookingAt()) {
             database = addCredentials(database, user, password);
+        } else if (DATABRICKS_URI.matcher(database).lookingAt()) {
+            database = addDatabricksLogin(database, password, options);
+            dialect = new AdbcDatabricksDialect();
         } else {
             if (!user.isEmpty()) {
                 options.put("username", user);
@@ -179,6 +189,45 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             result.append(separator).append("password=").append(encode(password));
         }
         return result.toString();
+    }
+
+    /**
+     * The password is an access token. The Databricks driver accepts no other options next to the URI, so the token goes
+     * into it. Without a token, and without a login in the URI, the user signs in with the browser.
+     *
+     * @return the URI, or an empty string if the options have all of it
+     */
+    @NotNull
+    static String addDatabricksLogin(@NotNull String uri, @NotNull String token, @NotNull Map<String, String> options) {
+        if (DATABRICKS_LOGIN.matcher(uri).find()) {
+            return uri;
+        }
+        char separator = uri.indexOf('?') < 0 ? '?' : '&';
+        if (!token.isEmpty()) {
+            return uri + separator + "accessToken=" + encode(token);
+        }
+        // With a URI, the driver leaves the sign-in to a library that completes only the first one of each process: later
+        // connections would wait for it in vain. The driver's own sign-in has no such limit but needs separate options.
+        Matcher parts = DATABRICKS_PARTS.matcher(uri);
+        if (!parts.matches()) {
+            return uri + separator + "authType=OauthU2M";
+        }
+        options.put("databricks.server_hostname", parts.group("host"));
+        if (parts.group("port") != null) {
+            options.put("databricks.port", parts.group("port"));
+        }
+        options.put("databricks.http_path", parts.group("path"));
+        if (parts.group("query") != null) {
+            for (String parameter : parts.group("query").split("&")) {
+                int equals = parameter.indexOf('=');
+                options.put(
+                    "databricks." + parameter.substring(0, equals),
+                    URLDecoder.decode(parameter.substring(equals + 1), StandardCharsets.UTF_8));
+            }
+        }
+        options.put("databricks.auth_type", "external-browser");
+        options.put("databricks.oauth.external_browser.timeout", "2m");
+        return "";
     }
 
     @NotNull
@@ -605,7 +654,9 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                 List<AdbcCatalog> result = catalogs;
                 if (result == null) {
                     result = new ArrayList<>();
-                    for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(adbc)) {
+                    // The Databricks driver runs a query for each schema to list tables, so a schema reads its own when opened
+                    boolean lazy = dialect instanceof AdbcDatabricksDialect;
+                    for (AdbcObjects.CatalogInfo catalogInfo : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc)) {
                         result.add(new AdbcCatalog(this, catalogInfo));
                     }
                     catalogs = result;
