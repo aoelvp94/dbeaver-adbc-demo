@@ -59,10 +59,22 @@
                     <parameter name="adbc.database-option" value="uri"/>
                 </driver>
                 <driver
+                    id="adbc_mysql"
+                    label="MySQL (ADBC)"
+                    description="MySQL through the ADBC Driver Foundry driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="mysql://host:3306/database"
+                    customDriverLoader="true"
+                    categories="sql">
+                    <parameter name="adbc.driver" value="mysql"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
                     id="adbc_custom"
                     label="Custom ADBC driver"
                     description="Any ADBC driver library or driver manifest installed with dbc"
                     class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="postgresql://host:5432/database"
                     customDriverLoader="true"
                     categories="sql">
                     <parameter name="adbc.database-option" value="uri"/>

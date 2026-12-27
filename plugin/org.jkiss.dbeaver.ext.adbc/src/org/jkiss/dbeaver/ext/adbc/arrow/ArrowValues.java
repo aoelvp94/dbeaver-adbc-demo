@@ -32,6 +32,8 @@ import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.util.Text;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.sql.Types;
 import java.time.Instant;
@@ -194,7 +196,7 @@ public final class ArrowValues {
         } else if (vector instanceof Float8Vector v) {
             return v::get;
         } else if (vector instanceof DecimalVector v) {
-            return v::getObject;
+            return decimalReader(v);
         } else if (vector instanceof Decimal256Vector v) {
             return v::getObject;
         } else if (vector instanceof VarCharVector v) {
@@ -204,7 +206,7 @@ public final class ArrowValues {
         } else if (vector instanceof ViewVarCharVector v) {
             return row -> new String(v.get(row), StandardCharsets.UTF_8);
         } else if (vector instanceof VarBinaryVector v) {
-            return v::get;
+            return isMySQLBit(v.getField()) ? row -> bits(v.get(row)) : v::get;
         } else if (vector instanceof LargeVarBinaryVector v) {
             return v::get;
         } else if (vector instanceof FixedSizeBinaryVector v) {
@@ -267,6 +269,26 @@ public final class ArrowValues {
         return row -> plain(vector.getObject(row));
     }
 
+    /** Arrow Java reads 16 bytes per value even if the driver sends decimals of 4 or 8 bytes, as the MySQL one does. */
+    private static ArrowColumnReader decimalReader(DecimalVector v) {
+        int scale = v.getScale();
+        return switch (((ArrowType.Decimal) v.getField().getType()).getBitWidth()) {
+            case 32 -> row -> BigDecimal.valueOf(v.getDataBuffer().getInt(4L * row), scale);
+            case 64 -> row -> BigDecimal.valueOf(v.getDataBuffer().getLong(8L * row), scale);
+            default -> v::getObject;
+        };
+    }
+
+    /** MySQL compares BIT values with numbers. The driver returns their bytes, without the number of bits. */
+    private static boolean isMySQLBit(Field field) {
+        return field.getType() instanceof ArrowType.Binary && "BIT".equalsIgnoreCase(field.getMetadata().get("sql.database_type_name"));
+    }
+
+    private static Object bits(byte[] bytes) {
+        BigInteger value = new BigInteger(1, bytes);
+        return value.bitLength() < 64 ? (Object) value.longValue() : value;
+    }
+
     private static ArrowColumnReader timestampReader(TimeStampVector v) {
         ArrowType.Timestamp type = (ArrowType.Timestamp) v.getField().getType();
         TimeUnit unit = type.getUnit();
@@ -324,6 +346,8 @@ public final class ArrowValues {
             return simple(postgresType, Types.OTHER, "STRING");
         } else if (type instanceof ArrowType.Int && PostgresTypes.isMoney(field)) {
             return simple("money", Types.DECIMAL, "NUMERIC");
+        } else if (isMySQLBit(field)) {
+            return simple("BIT", Types.BIGINT, "NUMERIC");
         }
         return switch (type.getTypeID()) {
             case Bool -> simple("BOOLEAN", Types.BOOLEAN, "BOOLEAN");
