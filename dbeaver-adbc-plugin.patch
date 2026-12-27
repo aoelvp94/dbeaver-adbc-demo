@@ -1,3 +1,279 @@
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/META-INF/MANIFEST.MF b/plugins/org.jkiss.dbeaver.ext.adbc.ui/META-INF/MANIFEST.MF
+new file mode 100644
+index 0000000..b6ec938
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/META-INF/MANIFEST.MF
+@@ -0,0 +1,13 @@
++Manifest-Version: 1.0
++Bundle-ManifestVersion: 2
++Bundle-Name: DBeaver ADBC UI
++Bundle-SymbolicName: org.jkiss.dbeaver.ext.adbc.ui;singleton:=true
++Bundle-Version: 1.0.0.qualifier
++Bundle-Release-Date: 20261130
++Require-Bundle: org.jkiss.dbeaver.ui,
++ org.jkiss.dbeaver.ui.editors.connection,
++ org.jkiss.dbeaver.ext.adbc
++Bundle-ActivationPolicy: lazy
++Bundle-RequiredExecutionEnvironment: JavaSE-21
++Bundle-Vendor: DBeaver Corp
++Automatic-Module-Name: org.jkiss.dbeaver.ext.adbc.ui
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/build.properties b/plugins/org.jkiss.dbeaver.ext.adbc.ui/build.properties
+new file mode 100644
+index 0000000..18914e2
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/build.properties
+@@ -0,0 +1,5 @@
++source.. = src/
++output.. = target/classes/
++bin.includes = .,\
++  META-INF/,\
++  plugin.xml
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc.ui/plugin.xml
+new file mode 100644
+index 0000000..48510c1
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/plugin.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<?eclipse version="3.2"?>
++<plugin>
++
++    <extension point="org.jkiss.dbeaver.dataSourceConfigurator">
++        <configurator dataSource="adbc" class="org.jkiss.dbeaver.ext.adbc.ui.AdbcConnectionPage"/>
++    </extension>
++
++</plugin>
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/pom.xml b/plugins/org.jkiss.dbeaver.ext.adbc.ui/pom.xml
+new file mode 100644
+index 0000000..c32b921
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/pom.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0"
++    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
++  <modelVersion>4.0.0</modelVersion>
++  <parent>
++    <groupId>org.jkiss.dbeaver</groupId>
++    <artifactId>plugins</artifactId>
++    <version>1.0.0-SNAPSHOT</version>
++    <relativePath>../</relativePath>
++  </parent>
++  <artifactId>org.jkiss.dbeaver.ext.adbc.ui</artifactId>
++  <version>1.0.0-SNAPSHOT</version>
++  <packaging>eclipse-plugin</packaging>
++</project>
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
+new file mode 100644
+index 0000000..19b8183
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
+@@ -0,0 +1,205 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.ui;
++
++import org.eclipse.jface.dialogs.IDialogPage;
++import org.eclipse.swt.SWT;
++import org.eclipse.swt.graphics.Image;
++import org.eclipse.swt.layout.GridData;
++import org.eclipse.swt.layout.GridLayout;
++import org.eclipse.swt.widgets.Composite;
++import org.eclipse.swt.widgets.Control;
++import org.eclipse.swt.widgets.Text;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.ext.adbc.AdbcConstants;
++import org.jkiss.dbeaver.model.DBPDataSourceContainer;
++import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
++import org.jkiss.dbeaver.ui.DBeaverIcons;
++import org.jkiss.dbeaver.ui.IDialogPageProvider;
++import org.jkiss.dbeaver.ui.UIUtils;
++import org.jkiss.dbeaver.ui.controls.TextWithOpenFile;
++import org.jkiss.dbeaver.ui.dialogs.connection.ConnectionPageWithAuth;
++import org.jkiss.dbeaver.ui.dialogs.connection.DriverPropertiesDialogPage;
++import org.jkiss.utils.CommonUtils;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Connection settings of an ADBC driver: the database, and the native library that opens it.
++ */
++public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialogPageProvider {
++
++    // DuckDB and SQLite open a file; custom drivers take an address, and their defaults are not in plugin.xml.
++    // The wizard keeps one page for all ADBC drivers, so the page has the controls of both and shows those that apply.
++    private final List<Control> fileControls = new ArrayList<>();
++    private final List<Control> customControls = new ArrayList<>();
++    private TextWithOpenFile fileText;
++    private TextWithOpenFile libraryText;
++    private Text addressText;
++    private Text entrypointText;
++    private Text databaseOptionText;
++    private Composite page;
++    private boolean loading;
++
++    @Override
++    public void createControl(@NotNull Composite parent) {
++        page = new Composite(parent, SWT.NONE);
++        page.setLayout(new GridLayout(1, false));
++        page.setLayoutData(new GridData(GridData.FILL_BOTH));
++
++        Composite database = UIUtils.createTitledComposite(page, "Database", 2, GridData.FILL_HORIZONTAL);
++        fileControls.add(UIUtils.createControlLabel(database, "Database file"));
++        fileText = createFileField(database, "Database file");
++        fileText.getTextControl().setMessage("Path of the database file, or :memory:");
++        fileControls.add(fileText.getPanel());
++        addressText = createCustomField(database, "Database URI");
++        addressText.setMessage("postgresql://host:5432/database");
++
++        Composite library = UIUtils.createTitledComposite(page, "ADBC driver", 2, GridData.FILL_HORIZONTAL);
++        UIUtils.createControlLabel(library, "Driver library");
++        libraryText = createFileField(library, "ADBC driver library");
++        entrypointText = createCustomField(library, "Entrypoint");
++        entrypointText.setMessage("Empty: found by the driver manager");
++        databaseOptionText = createCustomField(library, "Database option");
++        databaseOptionText.setToolTipText("Name of the driver's option that takes the database URI");
++
++        createAuthPanel(page, 1);
++        customControls.add(getAuthPanelComposite());
++
++        createDriverPanel(page);
++        setControl(page);
++    }
++
++    @NotNull
++    private TextWithOpenFile createFileField(@NotNull Composite parent, @NotNull String dialogTitle) {
++        // No extension filter: drivers and databases have many, and macOS wheels ship .so files
++        TextWithOpenFile field = new TextWithOpenFile(parent, dialogTitle, new String[]{"*"}, true);
++        field.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
++        field.getTextControl().addModifyListener(e -> changed());
++        return field;
++    }
++
++    @NotNull
++    private Text createCustomField(@NotNull Composite parent, @NotNull String label) {
++        customControls.add(UIUtils.createControlLabel(parent, label));
++        Text field = new Text(parent, SWT.BORDER);
++        field.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
++        field.addModifyListener(e -> changed());
++        customControls.add(field);
++        return field;
++    }
++
++    private void showDriverControls() {
++        boolean embedded = isEmbedded();
++        fileControls.forEach(control -> UIUtils.setControlVisible(control, embedded));
++        customControls.forEach(control -> UIUtils.setControlVisible(control, !embedded));
++        String defaultDriver = defaultValue(AdbcConstants.PARAM_DRIVER);
++        libraryText.getTextControl().setMessage(defaultDriver.isEmpty()
++            ? "Library file, or name of an installed driver"
++            : "Empty: the installed driver '" + defaultDriver + "'");
++        databaseOptionText.setMessage("Empty: " + CommonUtils.toString(
++            site.getDriver().getDriverParameter(AdbcConstants.PARAM_DATABASE_OPTION), AdbcConstants.DEFAULT_DATABASE_OPTION));
++        page.layout(true, true);
++    }
++
++    private boolean isEmbedded() {
++        return site.getDriver().isEmbedded();
++    }
++
++    private void changed() {
++        if (!loading) {
++            site.updateButtons();
++        }
++    }
++
++    @NotNull
++    private String defaultValue(@NotNull String parameter) {
++        return CommonUtils.toString(site.getDriver().getDriverParameter(parameter), "");
++    }
++
++    @NotNull
++    private String getDatabase() {
++        return (isEmbedded() ? fileText.getText() : addressText.getText()).trim();
++    }
++
++    @Override
++    public boolean isComplete() {
++        return !getDatabase().isEmpty()
++            && !(libraryText.getText().isBlank() && defaultValue(AdbcConstants.PARAM_DRIVER).isEmpty())
++            && super.isComplete();
++    }
++
++    @Override
++    public void loadSettings() {
++        loading = true;
++        try {
++            showDriverControls();
++            super.loadSettings();
++            DBPConnectionConfiguration configuration = site.getActiveDataSource().getConnectionConfiguration();
++            String database = CommonUtils.notEmpty(configuration.getDatabaseName());
++            fileText.setText(isEmbedded() ? database : "");
++            addressText.setText(isEmbedded() ? "" : database);
++            entrypointText.setText(load(configuration, AdbcConstants.PARAM_ENTRYPOINT));
++            databaseOptionText.setText(load(configuration, AdbcConstants.PARAM_DATABASE_OPTION));
++            libraryText.setText(load(configuration, AdbcConstants.PARAM_DRIVER));
++        } finally {
++            loading = false;
++        }
++        site.updateButtons();
++    }
++
++    @Override
++    public void saveSettings(@NotNull DBPDataSourceContainer dataSource) {
++        DBPConnectionConfiguration configuration = dataSource.getConnectionConfiguration();
++        configuration.setDatabaseName(getDatabase());
++        save(configuration, AdbcConstants.PARAM_DRIVER, libraryText.getText());
++        if (!isEmbedded()) {
++            save(configuration, AdbcConstants.PARAM_ENTRYPOINT, entrypointText.getText());
++            save(configuration, AdbcConstants.PARAM_DATABASE_OPTION, databaseOptionText.getText());
++        }
++        super.saveSettings(dataSource); // builds the URL from the settings above
++    }
++
++    /** Connections made with a connection string ({@code prop.adbc.driver=...}) have these as driver properties. */
++    @NotNull
++    private static String load(@NotNull DBPConnectionConfiguration configuration, @NotNull String name) {
++        String value = configuration.getProviderProperty(name);
++        return CommonUtils.notEmpty(CommonUtils.isEmpty(value) ? configuration.getProperty(name) : value);
++    }
++
++    private static void save(@NotNull DBPConnectionConfiguration configuration, @NotNull String name, @NotNull String value) {
++        configuration.getProperties().remove(name);
++        if (value.isBlank()) {
++            configuration.removeProviderProperty(name);
++        } else {
++            configuration.setProviderProperty(name, value.trim());
++        }
++    }
++
++    @Override
++    public Image getImage() {
++        return DBeaverIcons.getImage(site.getDriver().getIconBig());
++    }
++
++    @Nullable
++    @Override
++    public IDialogPage[] getDialogPages(boolean extrasOnly, boolean forceCreate) {
++        return extrasOnly ? null : new IDialogPage[]{new DriverPropertiesDialogPage(this)};
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/META-INF/MANIFEST.MF b/plugins/org.jkiss.dbeaver.ext.adbc/META-INF/MANIFEST.MF
 new file mode 100644
 index 0000000..837873c
@@ -1917,10 +2193,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..2d8156a
+index 0000000..be72f1d
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,601 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1968,11 +2244,14 @@ index 0000000..2d8156a
 +import org.jkiss.utils.CommonUtils;
 +
 +import java.io.IOException;
++import java.net.URLEncoder;
++import java.nio.charset.StandardCharsets;
 +import java.util.*;
 +import java.util.concurrent.CopyOnWriteArrayList;
 +import java.util.concurrent.TimeUnit;
 +import java.util.concurrent.locks.ReentrantLock;
 +import java.util.function.Predicate;
++import java.util.regex.Pattern;
 +
 +/**
 + * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
@@ -1981,6 +2260,7 @@ index 0000000..2d8156a
 +public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 +
 +    private static final Log log = Log.getLog(AdbcDataSource.class);
++    private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
 +    private static final long LOCK_POLL_MS = 100;
 +    private static final long CANCEL_WAIT_MS = 1000;
 +
@@ -2050,21 +2330,56 @@ index 0000000..2d8156a
 +                options.put(key, value);
 +            }
 +        });
-+        if (!CommonUtils.isEmpty(connectionInfo.getDatabaseName())) {
-+            options.put(databaseOption, connectionInfo.getDatabaseName());
++        String database = CommonUtils.notEmpty(connectionInfo.getDatabaseName());
++        String user = CommonUtils.notEmpty(connectionInfo.getUserName());
++        String password = CommonUtils.notEmpty(connectionInfo.getUserPassword());
++        if (POSTGRESQL_URI.matcher(database).lookingAt()) {
++            database = addCredentials(database, user, password);
++        } else {
++            if (!user.isEmpty()) {
++                options.put("username", user);
++            }
++            if (!password.isEmpty()) {
++                options.put("password", password);
++            }
 +        }
-+        if (!CommonUtils.isEmpty(connectionInfo.getUserName())) {
-+            options.put("username", connectionInfo.getUserName());
-+        }
-+        if (!CommonUtils.isEmpty(connectionInfo.getUserPassword())) {
-+            options.put("password", connectionInfo.getUserPassword());
++        if (!database.isEmpty()) {
++            options.put(databaseOption, database);
 +        }
 +        try {
 +            connection = AdbcNativeConnection.open(driverLib, entrypoint, options);
 +        } catch (Throwable e) {
-+            throw new DBException("Can't open ADBC driver '" + driverLib + "'", e);
++            String reason = CommonUtils.toString(e.getMessage(), e.getClass().getSimpleName());
++            String secret = encode(password);
++            boolean exposed = !secret.isEmpty() && reason.contains(secret); // libpq quotes a URI that it can't parse
++            throw new DBException(
++                "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
++                exposed ? null : e);
 +        }
 +        info = new AdbcDataSourceInfo(driverLib);
++    }
++
++    /**
++     * The PostgreSQL driver has no options for the user and password; it takes them only in the URI. As parameters they
++     * replace the ones that the URI may already have.
++     */
++    @NotNull
++    static String addCredentials(@NotNull String uri, @NotNull String user, @NotNull String password) {
++        StringBuilder result = new StringBuilder(uri);
++        char separator = uri.indexOf('?') < 0 ? '?' : '&';
++        if (!user.isEmpty()) {
++            result.append(separator).append("user=").append(encode(user));
++            separator = '&';
++        }
++        if (!password.isEmpty()) {
++            result.append(separator).append("password=").append(encode(password));
++        }
++        return result.toString();
++    }
++
++    @NotNull
++    private static String encode(@NotNull String value) {
++        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
 +    }
 +
 +    @NotNull
@@ -3810,14 +4125,15 @@ index 0000000..c1c72ba
 +    }
 +}
 diff --git a/plugins/pom.xml b/plugins/pom.xml
-index fa64d5b..7efd05a 100644
+index fa64d5b..fa847f8 100644
 --- a/plugins/pom.xml
 +++ b/plugins/pom.xml
-@@ -50,6 +50,7 @@
+@@ -50,6 +50,8 @@
          <module>org.jkiss.dbeaver.ext.derby</module>
          <module>org.jkiss.dbeaver.ext.dameng</module>
          <module>org.jkiss.dbeaver.ext.mimer</module>
 +        <module>org.jkiss.dbeaver.ext.adbc</module>
++        <module>org.jkiss.dbeaver.ext.adbc.ui</module>
          <module>org.jkiss.dbeaver.ext.duckdb</module>
          <module>org.jkiss.dbeaver.ext.exasol</module>
          <module>org.jkiss.dbeaver.ext.firebird</module>

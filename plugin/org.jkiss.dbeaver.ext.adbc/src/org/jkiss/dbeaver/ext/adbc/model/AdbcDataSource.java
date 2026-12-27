@@ -45,11 +45,14 @@ import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.utils.CommonUtils;
 
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * Data source backed by a native ADBC driver loaded through the Arrow ADBC JNI driver manager.
@@ -58,6 +61,7 @@ import java.util.function.Predicate;
 public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 
     private static final Log log = Log.getLog(AdbcDataSource.class);
+    private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
     private static final long LOCK_POLL_MS = 100;
     private static final long CANCEL_WAIT_MS = 1000;
 
@@ -127,21 +131,56 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                 options.put(key, value);
             }
         });
-        if (!CommonUtils.isEmpty(connectionInfo.getDatabaseName())) {
-            options.put(databaseOption, connectionInfo.getDatabaseName());
+        String database = CommonUtils.notEmpty(connectionInfo.getDatabaseName());
+        String user = CommonUtils.notEmpty(connectionInfo.getUserName());
+        String password = CommonUtils.notEmpty(connectionInfo.getUserPassword());
+        if (POSTGRESQL_URI.matcher(database).lookingAt()) {
+            database = addCredentials(database, user, password);
+        } else {
+            if (!user.isEmpty()) {
+                options.put("username", user);
+            }
+            if (!password.isEmpty()) {
+                options.put("password", password);
+            }
         }
-        if (!CommonUtils.isEmpty(connectionInfo.getUserName())) {
-            options.put("username", connectionInfo.getUserName());
-        }
-        if (!CommonUtils.isEmpty(connectionInfo.getUserPassword())) {
-            options.put("password", connectionInfo.getUserPassword());
+        if (!database.isEmpty()) {
+            options.put(databaseOption, database);
         }
         try {
             connection = AdbcNativeConnection.open(driverLib, entrypoint, options);
         } catch (Throwable e) {
-            throw new DBException("Can't open ADBC driver '" + driverLib + "'", e);
+            String reason = CommonUtils.toString(e.getMessage(), e.getClass().getSimpleName());
+            String secret = encode(password);
+            boolean exposed = !secret.isEmpty() && reason.contains(secret); // libpq quotes a URI that it can't parse
+            throw new DBException(
+                "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
+                exposed ? null : e);
         }
         info = new AdbcDataSourceInfo(driverLib);
+    }
+
+    /**
+     * The PostgreSQL driver has no options for the user and password; it takes them only in the URI. As parameters they
+     * replace the ones that the URI may already have.
+     */
+    @NotNull
+    static String addCredentials(@NotNull String uri, @NotNull String user, @NotNull String password) {
+        StringBuilder result = new StringBuilder(uri);
+        char separator = uri.indexOf('?') < 0 ? '?' : '&';
+        if (!user.isEmpty()) {
+            result.append(separator).append("user=").append(encode(user));
+            separator = '&';
+        }
+        if (!password.isEmpty()) {
+            result.append(separator).append("password=").append(encode(password));
+        }
+        return result.toString();
+    }
+
+    @NotNull
+    private static String encode(@NotNull String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     @NotNull
