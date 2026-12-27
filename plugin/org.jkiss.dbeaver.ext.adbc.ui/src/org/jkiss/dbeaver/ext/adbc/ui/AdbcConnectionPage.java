@@ -1,0 +1,205 @@
+/*
+ * DBeaver - Universal Database Manager
+ * Copyright (C) 2010-2026 DBeaver Corp and others
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jkiss.dbeaver.ext.adbc.ui;
+
+import org.eclipse.jface.dialogs.IDialogPage;
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.Control;
+import org.eclipse.swt.widgets.Text;
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.ext.adbc.AdbcConstants;
+import org.jkiss.dbeaver.model.DBPDataSourceContainer;
+import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
+import org.jkiss.dbeaver.ui.DBeaverIcons;
+import org.jkiss.dbeaver.ui.IDialogPageProvider;
+import org.jkiss.dbeaver.ui.UIUtils;
+import org.jkiss.dbeaver.ui.controls.TextWithOpenFile;
+import org.jkiss.dbeaver.ui.dialogs.connection.ConnectionPageWithAuth;
+import org.jkiss.dbeaver.ui.dialogs.connection.DriverPropertiesDialogPage;
+import org.jkiss.utils.CommonUtils;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Connection settings of an ADBC driver: the database, and the native library that opens it.
+ */
+public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialogPageProvider {
+
+    // DuckDB and SQLite open a file; custom drivers take an address, and their defaults are not in plugin.xml.
+    // The wizard keeps one page for all ADBC drivers, so the page has the controls of both and shows those that apply.
+    private final List<Control> fileControls = new ArrayList<>();
+    private final List<Control> customControls = new ArrayList<>();
+    private TextWithOpenFile fileText;
+    private TextWithOpenFile libraryText;
+    private Text addressText;
+    private Text entrypointText;
+    private Text databaseOptionText;
+    private Composite page;
+    private boolean loading;
+
+    @Override
+    public void createControl(@NotNull Composite parent) {
+        page = new Composite(parent, SWT.NONE);
+        page.setLayout(new GridLayout(1, false));
+        page.setLayoutData(new GridData(GridData.FILL_BOTH));
+
+        Composite database = UIUtils.createTitledComposite(page, "Database", 2, GridData.FILL_HORIZONTAL);
+        fileControls.add(UIUtils.createControlLabel(database, "Database file"));
+        fileText = createFileField(database, "Database file");
+        fileText.getTextControl().setMessage("Path of the database file, or :memory:");
+        fileControls.add(fileText.getPanel());
+        addressText = createCustomField(database, "Database URI");
+        addressText.setMessage("postgresql://host:5432/database");
+
+        Composite library = UIUtils.createTitledComposite(page, "ADBC driver", 2, GridData.FILL_HORIZONTAL);
+        UIUtils.createControlLabel(library, "Driver library");
+        libraryText = createFileField(library, "ADBC driver library");
+        entrypointText = createCustomField(library, "Entrypoint");
+        entrypointText.setMessage("Empty: found by the driver manager");
+        databaseOptionText = createCustomField(library, "Database option");
+        databaseOptionText.setToolTipText("Name of the driver's option that takes the database URI");
+
+        createAuthPanel(page, 1);
+        customControls.add(getAuthPanelComposite());
+
+        createDriverPanel(page);
+        setControl(page);
+    }
+
+    @NotNull
+    private TextWithOpenFile createFileField(@NotNull Composite parent, @NotNull String dialogTitle) {
+        // No extension filter: drivers and databases have many, and macOS wheels ship .so files
+        TextWithOpenFile field = new TextWithOpenFile(parent, dialogTitle, new String[]{"*"}, true);
+        field.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        field.getTextControl().addModifyListener(e -> changed());
+        return field;
+    }
+
+    @NotNull
+    private Text createCustomField(@NotNull Composite parent, @NotNull String label) {
+        customControls.add(UIUtils.createControlLabel(parent, label));
+        Text field = new Text(parent, SWT.BORDER);
+        field.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
+        field.addModifyListener(e -> changed());
+        customControls.add(field);
+        return field;
+    }
+
+    private void showDriverControls() {
+        boolean embedded = isEmbedded();
+        fileControls.forEach(control -> UIUtils.setControlVisible(control, embedded));
+        customControls.forEach(control -> UIUtils.setControlVisible(control, !embedded));
+        String defaultDriver = defaultValue(AdbcConstants.PARAM_DRIVER);
+        libraryText.getTextControl().setMessage(defaultDriver.isEmpty()
+            ? "Library file, or name of an installed driver"
+            : "Empty: the installed driver '" + defaultDriver + "'");
+        databaseOptionText.setMessage("Empty: " + CommonUtils.toString(
+            site.getDriver().getDriverParameter(AdbcConstants.PARAM_DATABASE_OPTION), AdbcConstants.DEFAULT_DATABASE_OPTION));
+        page.layout(true, true);
+    }
+
+    private boolean isEmbedded() {
+        return site.getDriver().isEmbedded();
+    }
+
+    private void changed() {
+        if (!loading) {
+            site.updateButtons();
+        }
+    }
+
+    @NotNull
+    private String defaultValue(@NotNull String parameter) {
+        return CommonUtils.toString(site.getDriver().getDriverParameter(parameter), "");
+    }
+
+    @NotNull
+    private String getDatabase() {
+        return (isEmbedded() ? fileText.getText() : addressText.getText()).trim();
+    }
+
+    @Override
+    public boolean isComplete() {
+        return !getDatabase().isEmpty()
+            && !(libraryText.getText().isBlank() && defaultValue(AdbcConstants.PARAM_DRIVER).isEmpty())
+            && super.isComplete();
+    }
+
+    @Override
+    public void loadSettings() {
+        loading = true;
+        try {
+            showDriverControls();
+            super.loadSettings();
+            DBPConnectionConfiguration configuration = site.getActiveDataSource().getConnectionConfiguration();
+            String database = CommonUtils.notEmpty(configuration.getDatabaseName());
+            fileText.setText(isEmbedded() ? database : "");
+            addressText.setText(isEmbedded() ? "" : database);
+            entrypointText.setText(load(configuration, AdbcConstants.PARAM_ENTRYPOINT));
+            databaseOptionText.setText(load(configuration, AdbcConstants.PARAM_DATABASE_OPTION));
+            libraryText.setText(load(configuration, AdbcConstants.PARAM_DRIVER));
+        } finally {
+            loading = false;
+        }
+        site.updateButtons();
+    }
+
+    @Override
+    public void saveSettings(@NotNull DBPDataSourceContainer dataSource) {
+        DBPConnectionConfiguration configuration = dataSource.getConnectionConfiguration();
+        configuration.setDatabaseName(getDatabase());
+        save(configuration, AdbcConstants.PARAM_DRIVER, libraryText.getText());
+        if (!isEmbedded()) {
+            save(configuration, AdbcConstants.PARAM_ENTRYPOINT, entrypointText.getText());
+            save(configuration, AdbcConstants.PARAM_DATABASE_OPTION, databaseOptionText.getText());
+        }
+        super.saveSettings(dataSource); // builds the URL from the settings above
+    }
+
+    /** Connections made with a connection string ({@code prop.adbc.driver=...}) have these as driver properties. */
+    @NotNull
+    private static String load(@NotNull DBPConnectionConfiguration configuration, @NotNull String name) {
+        String value = configuration.getProviderProperty(name);
+        return CommonUtils.notEmpty(CommonUtils.isEmpty(value) ? configuration.getProperty(name) : value);
+    }
+
+    private static void save(@NotNull DBPConnectionConfiguration configuration, @NotNull String name, @NotNull String value) {
+        configuration.getProperties().remove(name);
+        if (value.isBlank()) {
+            configuration.removeProviderProperty(name);
+        } else {
+            configuration.setProviderProperty(name, value.trim());
+        }
+    }
+
+    @Override
+    public Image getImage() {
+        return DBeaverIcons.getImage(site.getDriver().getIconBig());
+    }
+
+    @Nullable
+    @Override
+    public IDialogPage[] getDialogPages(boolean extrasOnly, boolean forceCreate) {
+        return extrasOnly ? null : new IDialogPage[]{new DriverPropertiesDialogPage(this)};
+    }
+}
