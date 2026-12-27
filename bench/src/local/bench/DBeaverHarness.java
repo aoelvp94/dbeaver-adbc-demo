@@ -2,13 +2,17 @@ package local.bench;
 
 import org.jkiss.dbeaver.ext.adbc.AdbcConstants;
 import org.jkiss.dbeaver.ext.adbc.model.AdbcDataSource;
+import org.jkiss.dbeaver.ext.adbc.model.AdbcValueHandlerProvider;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
 import org.jkiss.dbeaver.model.connection.DBPDriver;
+import org.jkiss.dbeaver.model.data.DBDRegistry;
 import org.jkiss.dbeaver.model.preferences.DBPPreferenceStore;
 import org.jkiss.dbeaver.model.qm.QMExecutionHandler;
 import org.jkiss.dbeaver.model.qm.QMUtils;
 import org.jkiss.dbeaver.model.runtime.VoidProgressMonitor;
+import org.jkiss.dbeaver.model.app.DBPPlatform;
+import org.jkiss.dbeaver.runtime.DBWorkbench;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -25,6 +29,11 @@ public final class DBeaverHarness {
             Field f = QMUtils.class.getDeclaredField("defaultHandler");
             f.setAccessible(true);
             f.set(null, noop(QMExecutionHandler.class, Map.of()));
+            // The plugin's value handlers, which plugin.xml registers for all types
+            DBDRegistry registry = noop(DBDRegistry.class, Map.of("getValueHandlerProvider", new AdbcValueHandlerProvider()));
+            Field platform = DBWorkbench.class.getDeclaredField("platform");
+            platform.setAccessible(true);
+            platform.set(null, noop(DBPPlatform.class, Map.of("getValueHandlerRegistry", registry)));
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
