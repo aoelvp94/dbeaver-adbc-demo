@@ -24,10 +24,12 @@ import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.model.data.DBDValueMeta;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
+import org.jkiss.dbeaver.ext.adbc.arrow.ClickHouseTypes;
 import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.UnaryOperator;
 
 /**
  * Forward-only result set over an Arrow stream: batches are loaded on demand and split into chunks of rows. Each
@@ -100,6 +102,12 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
             if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
                 for (int row = 0; row < values.length; row++) {
                     values[row] = PostgresTypes.money(values[row], moneyScale);
+                }
+            }
+            UnaryOperator<Object> clickHouse = ClickHouseTypes.converter(attributes.get(index).getArrowField());
+            if (clickHouse != null) {
+                for (int row = 0; row < values.length; row++) {
+                    values[row] = values[row] == null ? null : clickHouse.apply(values[row]);
                 }
             }
         }

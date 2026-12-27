@@ -55,6 +55,10 @@ public final class DBeaverHarness {
     public static AdbcDataSource open(Map<String, String> driverParams, String database, boolean embedded) throws Exception {
         DBPConnectionConfiguration cfg = new DBPConnectionConfiguration();
         cfg.setDatabaseName(database);
+        if (System.getenv("DBUSER") != null) {
+            cfg.setUserName(System.getenv("DBUSER"));
+            cfg.setUserPassword(System.getenv("DBPASS"));
+        }
         DBPDriver driver = (DBPDriver) Proxy.newProxyInstance(DBeaverHarness.class.getClassLoader(), new Class[]{DBPDriver.class},
             (p, m, a) -> switch (m.getName()) {
                 case "getDriverParameter" -> driverParams.get((String) a[0]);

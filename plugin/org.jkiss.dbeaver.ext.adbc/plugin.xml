@@ -82,6 +82,73 @@
                     <parameter name="adbc.database-option" value="uri"/>
                 </driver>
                 <driver
+                    id="adbc_redshift"
+                    label="Redshift (ADBC)"
+                    description="Amazon Redshift through Columnar's ADBC driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="redshift://host:5439/database"
+                    customDriverLoader="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="redshift"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
+                    id="adbc_mariadb"
+                    label="MariaDB (ADBC)"
+                    description="MariaDB through the ADBC Driver Foundry driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="mariadb://host:3306/database"
+                    customDriverLoader="true"
+                    categories="sql">
+                    <parameter name="adbc.driver" value="mariadb"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
+                    id="adbc_clickhouse"
+                    label="ClickHouse (ADBC)"
+                    description="ClickHouse through its official ADBC driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="http://host:8123/?database=default"
+                    customDriverLoader="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="clickhouse"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
+                    id="adbc_datafusion"
+                    label="DataFusion (ADBC)"
+                    description="Apache DataFusion, embedded, through its ADBC driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    customDriverLoader="true"
+                    embedded="true"
+                    anonymous="true"
+                    categories="embedded,analytic">
+                    <parameter name="adbc.driver" value="datafusion"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
+                    id="adbc_trino"
+                    label="Trino (ADBC)"
+                    description="Trino through the ADBC Driver Foundry driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="trino://user@host:8080/catalog?SSL=false"
+                    customDriverLoader="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="trino"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
+                    id="adbc_spark"
+                    label="Spark (ADBC)"
+                    description="Apache Spark through the ADBC Driver Foundry driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="spark://host:15002?api=connect&amp;auth_type=none&amp;tls=false"
+                    customDriverLoader="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="spark"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
                     id="adbc_custom"
                     label="Custom ADBC driver"
                     description="Any ADBC driver library or driver manifest installed with dbc"
