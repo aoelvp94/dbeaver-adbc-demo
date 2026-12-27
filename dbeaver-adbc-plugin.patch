@@ -65,10 +65,10 @@ index 0000000..c32b921
 +</project>
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
 new file mode 100644
-index 0000000..19b8183
+index 0000000..7602f78
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,207 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -116,9 +116,10 @@ index 0000000..19b8183
 + */
 +public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialogPageProvider {
 +
-+    // DuckDB and SQLite open a file; custom drivers take an address, and their defaults are not in plugin.xml.
-+    // The wizard keeps one page for all ADBC drivers, so the page has the controls of both and shows those that apply.
++    // DuckDB and SQLite open a file; the others take an address. The defaults of custom drivers are not in plugin.xml.
++    // The wizard keeps one page for all ADBC drivers, so the page has all controls and shows those that apply.
 +    private final List<Control> fileControls = new ArrayList<>();
++    private final List<Control> addressControls = new ArrayList<>();
 +    private final List<Control> customControls = new ArrayList<>();
 +    private TextWithOpenFile fileText;
 +    private TextWithOpenFile libraryText;
@@ -139,19 +140,18 @@ index 0000000..19b8183
 +        fileText = createFileField(database, "Database file");
 +        fileText.getTextControl().setMessage("Path of the database file, or :memory:");
 +        fileControls.add(fileText.getPanel());
-+        addressText = createCustomField(database, "Database URI");
-+        addressText.setMessage("postgresql://host:5432/database");
++        addressText = createTextField(database, "Database URI", addressControls);
 +
 +        Composite library = UIUtils.createTitledComposite(page, "ADBC driver", 2, GridData.FILL_HORIZONTAL);
 +        UIUtils.createControlLabel(library, "Driver library");
 +        libraryText = createFileField(library, "ADBC driver library");
-+        entrypointText = createCustomField(library, "Entrypoint");
++        entrypointText = createTextField(library, "Entrypoint", customControls);
 +        entrypointText.setMessage("Empty: found by the driver manager");
-+        databaseOptionText = createCustomField(library, "Database option");
++        databaseOptionText = createTextField(library, "Database option", customControls);
 +        databaseOptionText.setToolTipText("Name of the driver's option that takes the database URI");
 +
 +        createAuthPanel(page, 1);
-+        customControls.add(getAuthPanelComposite());
++        addressControls.add(getAuthPanelComposite());
 +
 +        createDriverPanel(page);
 +        setControl(page);
@@ -167,20 +167,22 @@ index 0000000..19b8183
 +    }
 +
 +    @NotNull
-+    private Text createCustomField(@NotNull Composite parent, @NotNull String label) {
-+        customControls.add(UIUtils.createControlLabel(parent, label));
++    private Text createTextField(@NotNull Composite parent, @NotNull String label, @NotNull List<Control> controls) {
++        controls.add(UIUtils.createControlLabel(parent, label));
 +        Text field = new Text(parent, SWT.BORDER);
 +        field.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 +        field.addModifyListener(e -> changed());
-+        customControls.add(field);
++        controls.add(field);
 +        return field;
 +    }
 +
 +    private void showDriverControls() {
 +        boolean embedded = isEmbedded();
 +        fileControls.forEach(control -> UIUtils.setControlVisible(control, embedded));
-+        customControls.forEach(control -> UIUtils.setControlVisible(control, !embedded));
++        addressControls.forEach(control -> UIUtils.setControlVisible(control, !embedded));
 +        String defaultDriver = defaultValue(AdbcConstants.PARAM_DRIVER);
++        customControls.forEach(control -> UIUtils.setControlVisible(control, defaultDriver.isEmpty()));
++        addressText.setMessage(CommonUtils.notEmpty(site.getDriver().getSampleURL()));
 +        libraryText.getTextControl().setMessage(defaultDriver.isEmpty()
 +            ? "Library file, or name of an installed driver"
 +            : "Empty: the installed driver '" + defaultDriver + "'");
@@ -240,7 +242,7 @@ index 0000000..19b8183
 +        DBPConnectionConfiguration configuration = dataSource.getConnectionConfiguration();
 +        configuration.setDatabaseName(getDatabase());
 +        save(configuration, AdbcConstants.PARAM_DRIVER, libraryText.getText());
-+        if (!isEmbedded()) {
++        if (defaultValue(AdbcConstants.PARAM_DRIVER).isEmpty()) {
 +            save(configuration, AdbcConstants.PARAM_ENTRYPOINT, entrypointText.getText());
 +            save(configuration, AdbcConstants.PARAM_DATABASE_OPTION, databaseOptionText.getText());
 +        }
@@ -344,10 +346,10 @@ index 0000000..28ecac3
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
 new file mode 100644
-index 0000000..dc65816
+index 0000000..1921e12
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,97 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
@@ -409,10 +411,22 @@ index 0000000..dc65816
 +                    <parameter name="adbc.database-option" value="uri"/>
 +                </driver>
 +                <driver
++                    id="adbc_mysql"
++                    label="MySQL (ADBC)"
++                    description="MySQL through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="mysql://host:3306/database"
++                    customDriverLoader="true"
++                    categories="sql">
++                    <parameter name="adbc.driver" value="mysql"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
 +                    id="adbc_custom"
 +                    label="Custom ADBC driver"
 +                    description="Any ADBC driver library or driver manifest installed with dbc"
 +                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="postgresql://host:5432/database"
 +                    customDriverLoader="true"
 +                    categories="sql">
 +                    <parameter name="adbc.database-option" value="uri"/>
@@ -552,10 +566,10 @@ index 0000000..6d3399d
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..1e3199f
+index 0000000..2239ada
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,251 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -577,12 +591,14 @@ index 0000000..1e3199f
 +import org.apache.arrow.adbc.core.AdbcConnection;
 +import org.apache.arrow.adbc.core.AdbcDatabase;
 +import org.apache.arrow.adbc.core.AdbcException;
++import org.apache.arrow.adbc.core.AdbcInfoCode;
 +import org.apache.arrow.adbc.core.AdbcStatement;
 +import org.apache.arrow.adbc.core.TypedKey;
 +import org.apache.arrow.adbc.driver.jni.JniDriver;
 +import org.apache.arrow.memory.BufferAllocator;
 +import org.apache.arrow.memory.RootAllocator;
 +import org.apache.arrow.vector.BigIntVector;
++import org.apache.arrow.vector.VectorSchemaRoot;
 +import org.apache.arrow.vector.ipc.ArrowReader;
 +
 +import java.io.IOException;
@@ -604,16 +620,29 @@ index 0000000..1e3199f
 +     */
 +    private static final TypedKey<String> POSTGRESQL_USE_COPY = new TypedKey<>("adbc.postgresql.use_copy", String.class);
 +
++    /**
++     * Statement option of the MySQL driver. Without it, a date such as 0000-00-00 makes the whole query fail. It returns
++     * them as NULL, like DBeaver's JDBC connections to MySQL.
++     */
++    private static final TypedKey<String> MYSQL_ZERO_DATES =
++        new TypedKey<>("mysql.query.zero_datetime_behavior", String.class);
++
 +    private final BufferAllocator allocator;
 +    private final AdbcDatabase database;
 +    private final AdbcConnection connection;
 +    private final boolean postgresql;
++    private final boolean mysql;
++    private String productName;
++    private String productVersion;
++    private long rowLimit;
 +
 +    private AdbcNativeConnection(BufferAllocator allocator, AdbcDatabase database, AdbcConnection connection) {
 +        this.allocator = allocator;
 +        this.database = database;
 +        this.connection = connection;
-+        this.postgresql = supportsUseCopy(connection);
++        this.postgresql = supportsOption(connection, POSTGRESQL_USE_COPY, "false");
++        this.mysql = !postgresql && supportsOption(connection, MYSQL_ZERO_DATES, "convert_to_null");
++        readInfo();
 +    }
 +
 +    /**
@@ -655,13 +684,78 @@ index 0000000..1e3199f
 +    }
 +
 +    /**
++     * True for the MySQL driver. It streams one result at a time: other work on the connection ends an open result early,
++     * without an error.
++     */
++    public boolean isMySQL() {
++        return mysql;
++    }
++
++    /** The name of the database product, or null if the driver does not know it. */
++    public String getProductName() {
++        return productName;
++    }
++
++    /** The version of the database product, or null if the driver does not know it. */
++    public String getProductVersion() {
++        return productVersion;
++    }
++
++    /**
++     * Limits the rows of the queries that follow, on MySQL only: closing a result there reads all of its rows, and a
++     * query with two columns of the same name does not work as a subquery. A LIMIT in the query has priority.
++     *
++     * @param limit 0 for no limit
++     */
++    public void limitRows(long limit) throws AdbcException {
++        if (!mysql || limit == rowLimit) {
++            return;
++        }
++        try (AdbcStatement statement = connection.createStatement()) {
++            statement.setSqlQuery("SET sql_select_limit = " + (limit > 0 ? limit : "DEFAULT"));
++            statement.executeUpdate();
++            rowLimit = limit;
++        } catch (AdbcException e) {
++            throw e;
++        } catch (Exception e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    private void readInfo() {
++        try (ArrowReader reader = connection.getInfo(new AdbcInfoCode[]{AdbcInfoCode.VENDOR_NAME, AdbcInfoCode.VENDOR_VERSION})) {
++            while (reader.loadNextBatch()) {
++                VectorSchemaRoot root = reader.getVectorSchemaRoot();
++                for (int row = 0; row < root.getRowCount(); row++) {
++                    Object value = root.getVector(1).getObject(row);
++                    if (value == null) {
++                        continue;
++                    }
++                    int code = ((Number) root.getVector(0).getObject(row)).intValue();
++                    if (code == AdbcInfoCode.VENDOR_NAME.getValue()) {
++                        productName = value.toString();
++                    } else if (code == AdbcInfoCode.VENDOR_VERSION.getValue()) {
++                        productVersion = value.toString();
++                    }
++                }
++            }
++        } catch (AdbcException | IOException | RuntimeException ignored) {
++            // Only shown to the user; not all drivers have it
++        }
++    }
++
++    /**
 +     * Creates a statement whose result stays valid while other statements run on the connection.
 +     */
 +    public AdbcStatement createStatement() throws AdbcException {
 +        AdbcStatement statement = connection.createStatement();
-+        if (postgresql) {
++        if (postgresql || mysql) {
 +            try {
-+                statement.setOption(POSTGRESQL_USE_COPY, "false");
++                if (postgresql) {
++                    statement.setOption(POSTGRESQL_USE_COPY, "false");
++                } else {
++                    statement.setOption(MYSQL_ZERO_DATES, "convert_to_null");
++                }
 +            } catch (AdbcException | RuntimeException e) {
 +                closeQuietly(statement);
 +                throw e;
@@ -691,12 +785,12 @@ index 0000000..1e3199f
 +        }
 +    }
 +
-+    /** Only the PostgreSQL driver knows the option; the others reject it. */
-+    private static boolean supportsUseCopy(AdbcConnection connection) {
++    /** Tells drivers apart: they reject the options of the others. */
++    private static boolean supportsOption(AdbcConnection connection, TypedKey<String> option, String value) {
 +        AdbcStatement statement = null;
 +        try {
 +            statement = connection.createStatement();
-+            statement.setOption(POSTGRESQL_USE_COPY, "false");
++            statement.setOption(option, value);
 +            return true;
 +        } catch (AdbcException | RuntimeException e) {
 +            return false;
@@ -878,10 +972,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..1270f8f
+index 0000000..6bc90fc
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,392 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -916,6 +1010,8 @@ index 0000000..1270f8f
 +import org.apache.arrow.vector.types.pojo.Field;
 +import org.apache.arrow.vector.util.Text;
 +
++import java.math.BigDecimal;
++import java.math.BigInteger;
 +import java.nio.charset.StandardCharsets;
 +import java.sql.Types;
 +import java.time.Instant;
@@ -1078,7 +1174,7 @@ index 0000000..1270f8f
 +        } else if (vector instanceof Float8Vector v) {
 +            return v::get;
 +        } else if (vector instanceof DecimalVector v) {
-+            return v::getObject;
++            return decimalReader(v);
 +        } else if (vector instanceof Decimal256Vector v) {
 +            return v::getObject;
 +        } else if (vector instanceof VarCharVector v) {
@@ -1088,7 +1184,7 @@ index 0000000..1270f8f
 +        } else if (vector instanceof ViewVarCharVector v) {
 +            return row -> new String(v.get(row), StandardCharsets.UTF_8);
 +        } else if (vector instanceof VarBinaryVector v) {
-+            return v::get;
++            return isMySQLBit(v.getField()) ? row -> bits(v.get(row)) : v::get;
 +        } else if (vector instanceof LargeVarBinaryVector v) {
 +            return v::get;
 +        } else if (vector instanceof FixedSizeBinaryVector v) {
@@ -1151,6 +1247,26 @@ index 0000000..1270f8f
 +        return row -> plain(vector.getObject(row));
 +    }
 +
++    /** Arrow Java reads 16 bytes per value even if the driver sends decimals of 4 or 8 bytes, as the MySQL one does. */
++    private static ArrowColumnReader decimalReader(DecimalVector v) {
++        int scale = v.getScale();
++        return switch (((ArrowType.Decimal) v.getField().getType()).getBitWidth()) {
++            case 32 -> row -> BigDecimal.valueOf(v.getDataBuffer().getInt(4L * row), scale);
++            case 64 -> row -> BigDecimal.valueOf(v.getDataBuffer().getLong(8L * row), scale);
++            default -> v::getObject;
++        };
++    }
++
++    /** MySQL compares BIT values with numbers. The driver returns their bytes, without the number of bits. */
++    private static boolean isMySQLBit(Field field) {
++        return field.getType() instanceof ArrowType.Binary && "BIT".equalsIgnoreCase(field.getMetadata().get("sql.database_type_name"));
++    }
++
++    private static Object bits(byte[] bytes) {
++        BigInteger value = new BigInteger(1, bytes);
++        return value.bitLength() < 64 ? (Object) value.longValue() : value;
++    }
++
 +    private static ArrowColumnReader timestampReader(TimeStampVector v) {
 +        ArrowType.Timestamp type = (ArrowType.Timestamp) v.getField().getType();
 +        TimeUnit unit = type.getUnit();
@@ -1208,6 +1324,8 @@ index 0000000..1270f8f
 +            return simple(postgresType, Types.OTHER, "STRING");
 +        } else if (type instanceof ArrowType.Int && PostgresTypes.isMoney(field)) {
 +            return simple("money", Types.DECIMAL, "NUMERIC");
++        } else if (isMySQLBit(field)) {
++            return simple("BIT", Types.BIGINT, "NUMERIC");
 +        }
 +        return switch (type.getTypeID()) {
 +            case Bool -> simple("BOOLEAN", Types.BOOLEAN, "BOOLEAN");
@@ -1786,6 +1904,146 @@ index 0000000..aab5de7
 +        return null;
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java
+new file mode 100644
+index 0000000..8850852
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java
+@@ -0,0 +1,134 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.apache.arrow.vector.FieldVector;
++import org.apache.arrow.vector.VectorSchemaRoot;
++import org.apache.arrow.vector.ipc.ArrowReader;
++import org.apache.arrow.vector.util.TransferPair;
++import org.jkiss.code.NotNull;
++import org.jkiss.dbeaver.Log;
++import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
++
++import java.io.IOException;
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Deque;
++import java.util.List;
++
++/**
++ * The batches of a result. They come from the driver one at a time, unless {@link #save()} has read the rest of them.
++ */
++class AdbcBatches implements AutoCloseable {
++
++    private static final Log log = Log.getLog(AdbcBatches.class);
++
++    private final ArrowReader reader;
++    private final Deque<VectorSchemaRoot> saved = new ArrayDeque<>();
++    private VectorSchemaRoot current;
++    private boolean detached;
++    private boolean closed;
++    private Exception error;
++
++    AdbcBatches(@NotNull ArrowReader reader) throws IOException {
++        this.reader = reader;
++        this.current = reader.getVectorSchemaRoot();
++    }
++
++    @NotNull
++    ArrowReader getReader() {
++        return reader;
++    }
++
++    synchronized int getRowCount() {
++        return current.getRowCount();
++    }
++
++    /** Moves to the next batch. Returns false if there is none. */
++    synchronized boolean next() throws Exception {
++        if (closed) {
++            return false;
++        }
++        if (!detached) {
++            return reader.loadNextBatch();
++        }
++        if (saved.isEmpty()) {
++            if (error != null) {
++                throw error;
++            }
++            return false;
++        }
++        current.close();
++        current = saved.remove();
++        return true;
++    }
++
++    /** Converts values of the current batch. */
++    @NotNull
++    synchronized Object[] readColumn(int column, int firstRow, int rowCount) {
++        return ArrowValues.readColumn(current.getVector(column), firstRow, rowCount, reader);
++    }
++
++    /**
++     * Reads the remaining batches into memory, for a driver that drops them when other work starts on the connection.
++     * Another thread may be reading values of the current batch. An error is reported after the rows that came before it.
++     */
++    synchronized void save() {
++        if (closed || detached) {
++            return;
++        }
++        VectorSchemaRoot root = current;
++        current = take(root);
++        detached = true;
++        try {
++            while (reader.loadNextBatch()) {
++                saved.add(take(root));
++            }
++        } catch (Exception e) {
++            error = e;
++        }
++    }
++
++    @NotNull
++    private static VectorSchemaRoot take(@NotNull VectorSchemaRoot root) {
++        List<FieldVector> vectors = new ArrayList<>();
++        for (FieldVector vector : root.getFieldVectors()) {
++            TransferPair transfer = vector.getTransferPair(vector.getAllocator());
++            transfer.transfer();
++            vectors.add((FieldVector) transfer.getTo());
++        }
++        return new VectorSchemaRoot(root.getSchema().getFields(), vectors, root.getRowCount());
++    }
++
++    @Override
++    public synchronized void close() {
++        if (closed) {
++            return;
++        }
++        closed = true;
++        if (detached) {
++            current.close();
++            saved.forEach(VectorSchemaRoot::close);
++            saved.clear();
++        }
++        try {
++            reader.close();
++        } catch (IOException e) {
++            log.debug("Error closing Arrow reader", e);
++        }
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcCatalog.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcCatalog.java
 new file mode 100644
 index 0000000..3f44404
@@ -2193,10 +2451,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..be72f1d
+index 0000000..e0fe358
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,601 @@
+@@ -0,0 +1,650 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2272,7 +2530,7 @@ index 0000000..be72f1d
 +        T run(@NotNull AdbcConnection connection) throws Exception;
 +    }
 +
-+    private final SQLDialect dialect = new AdbcDialect();
++    private volatile SQLDialect dialect = new AdbcDialect();
 +    private final long id = AbstractExecutionContext.generateContextId();
 +    private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
 +    // Fair, so that a long fetch, which takes it once per batch, does not starve other threads
@@ -2356,7 +2614,10 @@ index 0000000..be72f1d
 +                "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
 +                exposed ? null : e);
 +        }
-+        info = new AdbcDataSourceInfo(driverLib);
++        info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion());
++        if (connection.isMySQL()) {
++            dialect = new AdbcMySQLDialect();
++        }
 +    }
 +
 +    /**
@@ -2394,6 +2655,10 @@ index 0000000..be72f1d
 +        return connection != null && connection.isResultBuffered();
 +    }
 +
++    void limitRows(long limit) throws AdbcException {
++        connection.limitRows(limit);
++    }
++
 +    int readMoneyScale() throws AdbcException, IOException {
 +        return connection.readMoneyScale();
 +    }
@@ -2418,7 +2683,10 @@ index 0000000..be72f1d
 +    <T> T callExclusively(@NotNull DBRProgressMonitor monitor, @NotNull ConnectionCall<T> call) throws Exception {
 +        lockConnection(monitor);
 +        try {
-+            T result = call.run(getAdbcConnection());
++            saveUnfinishedResult();
++            AdbcConnection adbc = getAdbcConnection();
++            limitRows(0);
++            T result = call.run(adbc);
 +            setStatements(null, null);
 +            return result;
 +        } finally {
@@ -2439,6 +2707,7 @@ index 0000000..be72f1d
 +    ) throws Exception {
 +        lockConnection(statement.getSession().getProgressMonitor());
 +        try {
++            saveUnfinishedResult();
 +            prepare.run(getAdbcConnection());
 +            setStatements(statement, null);
 +            // A cancel that came before the line above did not interrupt anything for this statement
@@ -2478,17 +2747,35 @@ index 0000000..be72f1d
 +    }
 +
 +    /**
-+     * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
-+     * statement is cancelled, this interrupts it first.
++     * The MySQL driver sends one result at a time and drops the rest of it, without an error, when anything else runs
++     * on the connection. An interrupt during this stops the unfinished statement.
 +     */
-+    void closeResult(@NotNull AdbcStatement statement, @NotNull AutoCloseable result) throws Exception {
++    private void saveUnfinishedResult() {
++        AdbcStatement unfinished = unfinishedStatement;
++        if (unfinished != null && connection != null && connection.isMySQL()) {
++            unfinished.saveResult();
++        }
++    }
++
++    /**
++     * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
++     * statement is cancelled, this interrupts it first. The MySQL driver receives all remaining rows, so this always
++     * interrupts it if there are any.
++     */
++    void closeResult(@NotNull AdbcStatement statement, @NotNull AdbcBatches result) {
 +        boolean locked = false;
++        boolean mysql = connection != null && connection.isMySQL();
 +        try {
-+            if (statement.isCancelled()) {
-+                interrupt(statement);
++            if (statement.isCancelled() || mysql) {
++                if (statement.isCancelled()) {
++                    interrupt(statement);
++                }
 +                // Another call may be computing the result; it goes on with its own work once that stops
 +                while (!locked && unfinishedStatement == statement) {
 +                    locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
++                }
++                if (locked && mysql && unfinishedStatement == statement && !statement.isCancelled() && hasMoreRows(result)) {
++                    interrupt(statement);
 +                }
 +            }
 +        } catch (InterruptedException e) {
@@ -2501,6 +2788,14 @@ index 0000000..be72f1d
 +            if (locked) {
 +                connectionLock.unlock();
 +            }
++        }
++    }
++
++    private static boolean hasMoreRows(@NotNull AdbcBatches result) {
++        try {
++            return result.next();
++        } catch (Exception e) {
++            return false; // the result has ended
 +        }
 +    }
 +
@@ -2541,7 +2836,9 @@ index 0000000..be72f1d
 +        try {
 +            cancelStatements(s -> s == statement);
 +        } catch (AdbcException e) {
-+            log.debug("Error cancelling ADBC statement", e); // not all drivers implement it
++            if (e.getStatus() != AdbcStatusCode.INVALID_STATE) { // nothing to cancel
++                log.debug("Error cancelling ADBC statement", e); // not all drivers implement it
++            }
 +        }
 +    }
 +
@@ -2574,7 +2871,17 @@ index 0000000..be72f1d
 +     */
 +    void cancel(@NotNull Predicate<AdbcStatement> filter) throws DBCException {
 +        try {
-+            cancelStatements(filter);
++            try {
++                cancelStatements(filter);
++            } catch (AdbcException e) {
++                // The MySQL driver says this if the query has ended, or is only about to start
++                if (e.getStatus() != AdbcStatusCode.INVALID_STATE) {
++                    throw e;
++                }
++                if (runsAfterWait(filter)) {
++                    cancelStatements(filter);
++                }
++            }
 +        } catch (AdbcException e) {
 +            if (e.getStatus() != AdbcStatusCode.NOT_IMPLEMENTED) {
 +                throw new DBCException("Error cancelling ADBC statement", e);
@@ -2619,7 +2926,7 @@ index 0000000..be72f1d
 +    @NotNull
 +    @Override
 +    public DBPDataSourceInfo getInfo() {
-+        return info == null ? new AdbcDataSourceInfo("?") : info;
++        return info == null ? new AdbcDataSourceInfo("?", null, null) : info;
 +    }
 +
 +    @NotNull
@@ -2800,10 +3107,10 @@ index 0000000..be72f1d
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java
 new file mode 100644
-index 0000000..405b92f
+index 0000000..add9b70
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,131 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2822,8 +3129,11 @@ index 0000000..405b92f
 + */
 +package org.jkiss.dbeaver.ext.adbc.model;
 +
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.model.DBPTransactionIsolation;
 +import org.jkiss.dbeaver.model.impl.AbstractDataSourceInfo;
++import org.jkiss.utils.CommonUtils;
 +import org.osgi.framework.Version;
 +
 +import java.util.Collection;
@@ -2831,9 +3141,14 @@ index 0000000..405b92f
 +public class AdbcDataSourceInfo extends AbstractDataSourceInfo {
 +
 +    private final String driverName;
++    private final String productName;
++    private final String productVersion;
 +
-+    public AdbcDataSourceInfo(String driverName) {
++    /** The product name and version are null if the driver does not know them. */
++    public AdbcDataSourceInfo(@NotNull String driverName, @Nullable String productName, @Nullable String productVersion) {
 +        this.driverName = driverName;
++        this.productName = productName;
++        this.productVersion = productVersion;
 +    }
 +
 +    @Override
@@ -2848,12 +3163,12 @@ index 0000000..405b92f
 +
 +    @Override
 +    public String getDatabaseProductName() {
-+        return "ADBC";
++        return CommonUtils.toString(productName, "ADBC");
 +    }
 +
 +    @Override
 +    public String getDatabaseProductVersion() {
-+        return "?";
++        return CommonUtils.toString(productVersion, "?");
 +    }
 +
 +    @Override
@@ -3061,12 +3376,12 @@ index 0000000..0323bd3
 +        }
 +    }
 +}
-diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcMySQLDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcMySQLDialect.java
 new file mode 100644
-index 0000000..5e626ea
+index 0000000..4e05d44
 --- /dev/null
-+++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
-@@ -0,0 +1,225 @@
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcMySQLDialect.java
+@@ -0,0 +1,90 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3085,20 +3400,112 @@ index 0000000..5e626ea
 + */
 +package org.jkiss.dbeaver.ext.adbc.model;
 +
-+import org.apache.arrow.vector.FieldVector;
-+import org.apache.arrow.vector.VectorSchemaRoot;
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.sql.SQLConstants;
++import org.jkiss.utils.ArrayUtils;
++
++/** What differs in MySQL: names in backticks, backslashes in strings, and # comments. */
++public class AdbcMySQLDialect extends AdbcDialect {
++
++    // Double quotes are names only if the server's sql_mode has ANSI_QUOTES
++    private static final String[][] IDENTIFIER_QUOTES = {{"`", "`"}, {"\"", "\""}};
++    private static final String[] LINE_COMMENTS = {"-- ", "--\t", "#"};
++    private static final String[] EXECUTE_KEYWORDS = {"CALL"};
++    private static final String[] NON_TRANSACTION_KEYWORDS = ArrayUtils.concatArrays(
++        NON_TRANSACTIONAL_KEYWORDS, new String[]{SQLConstants.KEYWORD_EXPLAIN, "DESCRIBE", "DESC"});
++
++    @NotNull
++    @Override
++    public String getDialectName() {
++        return "MySQL";
++    }
++
++    @Nullable
++    @Override
++    public String[][] getIdentifierQuoteStrings() {
++        return IDENTIFIER_QUOTES;
++    }
++
++    @NotNull
++    @Override
++    protected String quoteIdentifier(@NotNull String str, @NotNull String[][] quoteStrings) {
++        return "`" + str.replace("`", "``") + "`";
++    }
++
++    @Override
++    public boolean isEscapeBackslash() {
++        return true;
++    }
++
++    @Override
++    public char getStringEscapeCharacter() {
++        return '\\';
++    }
++
++    @Override
++    public String[] getSingleLineComments() {
++        return LINE_COMMENTS;
++    }
++
++    @NotNull
++    @Override
++    public String[] getExecuteKeywords() {
++        return EXECUTE_KEYWORDS;
++    }
++
++    @NotNull
++    @Override
++    public String[] getNonTransactionKeywords() {
++        return NON_TRANSACTION_KEYWORDS;
++    }
++
++    @Nullable
++    @Override
++    public String getScriptDelimiterRedefiner() {
++        return "DELIMITER";
++    }
++
++    @Nullable
++    @Override
++    public String[][] getBlockBoundStrings() {
++        return null; // no anonymous blocks
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
+new file mode 100644
+index 0000000..e43fe84
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
+@@ -0,0 +1,211 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
 +import org.apache.arrow.vector.dictionary.Dictionary;
 +import org.apache.arrow.vector.ipc.ArrowReader;
 +import org.apache.arrow.vector.types.pojo.Field;
 +import org.jkiss.code.NotNull;
 +import org.jkiss.code.Nullable;
-+import org.jkiss.dbeaver.Log;
 +import org.jkiss.dbeaver.model.data.DBDValueMeta;
 +import org.jkiss.dbeaver.model.exec.*;
 +import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
 +import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 +
-+import java.io.IOException;
 +import java.util.ArrayList;
 +import java.util.List;
 +
@@ -3108,48 +3515,42 @@ index 0000000..5e626ea
 + */
 +public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 +
-+    private static final Log log = Log.getLog(AdbcResultSet.class);
-+
 +    // A batch can hold a whole result (PostgreSQL). Converted at once, all its values would be in memory together
 +    private static final int CHUNK_ROWS = 8192;
 +
 +    private final AdbcSession session;
 +    private final AdbcStatement statement;
-+    private final ArrowReader reader;
++    private final AdbcBatches batches;
 +    private final long limit;
 +    private final int moneyScale;
 +    private long toSkip;
 +    private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
-+    private List<FieldVector> vectors;
 +    // The converted values of the current chunk, by column
 +    private Object[][] columns;
 +    private int chunkStart;
 +    private int chunkEnd;
-+    private VectorSchemaRoot root;
++    private int batchRows;
 +    private int batchRow = -1;
 +    private long fetched;
 +
 +    AdbcResultSet(
 +        @NotNull AdbcSession session,
 +        @NotNull AdbcStatement statement,
-+        @NotNull ArrowReader reader,
++        @NotNull AdbcBatches batches,
++        @NotNull List<Field> fields,
 +        long offset,
 +        long limit,
 +        int moneyScale
-+    ) throws DBCException {
++    ) {
 +        this.session = session;
 +        this.statement = statement;
-+        this.reader = reader;
++        this.batches = batches;
 +        this.toSkip = offset;
 +        this.limit = limit;
 +        this.moneyScale = moneyScale;
-+        try {
-+            this.root = reader.getVectorSchemaRoot();
-+        } catch (IOException e) {
-+            throw new DBCException("Error reading Arrow schema", e);
-+        }
 +        int index = 0;
-+        for (Field field : root.getSchema().getFields()) {
++        ArrowReader reader = batches.getReader();
++        for (Field field : fields) {
 +            Dictionary dictionary = ArrowValues.dictionary(field, reader);
 +            attributes.add(new AdbcAttributeMeta(field, dictionary == null ? field : dictionary.getVector().getField(), index++));
 +        }
@@ -3175,7 +3576,7 @@ index 0000000..5e626ea
 +        }
 +        Object[] values = columns[index];
 +        if (values == null) {
-+            values = columns[index] = ArrowValues.readColumn(vectors.get(index), chunkStart, chunkEnd - chunkStart, reader);
++            values = columns[index] = batches.readColumn(index, chunkStart, chunkEnd - chunkStart);
 +            if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
 +                for (int row = 0; row < values.length; row++) {
 +                    values[row] = PostgresTypes.money(values[row], moneyScale);
@@ -3214,7 +3615,7 @@ index 0000000..5e626ea
 +            if (limit > 0 && fetched >= limit) {
 +                return false;
 +            }
-+            if (columns == null || batchRow + 1 >= root.getRowCount()) {
++            if (columns == null || batchRow + 1 >= batchRows) {
 +                if (!loadNextBatch()) {
 +                    return false;
 +                }
@@ -3235,7 +3636,7 @@ index 0000000..5e626ea
 +
 +    private boolean loadNextBatch() throws DBCException {
 +        try {
-+            if (!session.getDataSource().fetchExclusively(statement, adbc -> reader.loadNextBatch())) {
++            if (!session.getDataSource().fetchExclusively(statement, adbc -> batches.next())) {
 +                return false;
 +            }
 +        } catch (DBCException e) {
@@ -3243,16 +3644,16 @@ index 0000000..5e626ea
 +        } catch (Exception e) {
 +            throw new DBCException("Error reading Arrow batch", e);
 +        }
-+        vectors = root.getFieldVectors();
++        batchRows = batches.getRowCount();
 +        startChunk(0);
 +        batchRow = -1;
 +        return true;
 +    }
 +
 +    private void startChunk(int row) {
-+        columns = new Object[vectors.size()][];
++        columns = new Object[attributes.size()][];
 +        chunkStart = row;
-+        chunkEnd = Math.min(row + CHUNK_ROWS, root.getRowCount());
++        chunkEnd = Math.min(row + CHUNK_ROWS, batchRows);
 +    }
 +
 +    @Override
@@ -3285,19 +3686,15 @@ index 0000000..5e626ea
 +
 +    @Override
 +    public void close() {
-+        try {
-+            session.getDataSource().closeResult(statement, reader);
-+        } catch (Exception e) {
-+            log.debug("Error closing Arrow reader", e);
-+        }
++        session.getDataSource().closeResult(statement, batches);
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java
 new file mode 100644
-index 0000000..3cf14dc
+index 0000000..e22eee6
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,107 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3398,6 +3795,12 @@ index 0000000..3cf14dc
 +    @Override
 +    public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) {
 +    }
++
++    /** The navigator shows this for a schema without a name, as in MySQL and SQLite. */
++    @Override
++    public String toString() {
++        return name.isEmpty() ? "Tables" : name;
++    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
 new file mode 100644
@@ -3483,10 +3886,10 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..f0b5806
+index 0000000..adcc54c
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,202 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3507,6 +3910,7 @@ index 0000000..f0b5806
 +
 +import org.apache.arrow.adbc.core.AdbcException;
 +import org.apache.arrow.adbc.core.AdbcStatement.QueryResult;
++import org.apache.arrow.vector.types.pojo.Field;
 +import org.jkiss.code.NotNull;
 +import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
@@ -3518,6 +3922,7 @@ index 0000000..f0b5806
 +import org.jkiss.dbeaver.model.qm.QMUtils;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 +
++import java.util.List;
 +import java.util.regex.Pattern;
 +
 +public class AdbcStatement extends AbstractStatement<AdbcSession> {
@@ -3538,6 +3943,9 @@ index 0000000..f0b5806
 +    private volatile org.apache.arrow.adbc.core.AdbcStatement statement;
 +    private volatile boolean cancelled;
 +    private QueryResult queryResult;
++    private List<Field> fields;
++    // Read by the thread that starts other work on the connection
++    private volatile AdbcBatches batches;
 +    private boolean resultSetOpened;
 +    private long offset;
 +    private long limit;
@@ -3561,13 +3969,16 @@ index 0000000..f0b5806
 +    public boolean executeStatement() throws DBCException {
 +        try {
 +            return getSession().getDataSource().executeExclusively(this, adbc -> {
++                getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
 +                statement = getSession().getDataSource().createNativeStatement();
 +                statement.setSqlQuery(getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit) : query);
 +                return null;
 +            }, adbc -> {
 +                queryResult = statement.executeQuery();
++                fields = queryResult.getReader().getVectorSchemaRoot().getSchema().getFields();
++                batches = new AdbcBatches(queryResult.getReader());
 +                if (getSession().getDataSource().isResultBuffered()
-+                    && queryResult.getReader().getVectorSchemaRoot().getSchema().getFields().stream().anyMatch(PostgresTypes::isMoney)) {
++                    && fields.stream().anyMatch(PostgresTypes::isMoney)) {
 +                    moneyScale = getSession().getDataSource().readMoneyScale();
 +                }
 +                return true;
@@ -3599,11 +4010,11 @@ index 0000000..f0b5806
 +    @Nullable
 +    @Override
 +    public DBCResultSet openResultSet() throws DBCException {
-+        if (queryResult == null) {
++        if (batches == null) {
 +            return null;
 +        }
 +        resultSetOpened = true;
-+        return new AdbcResultSet(getSession(), this, queryResult.getReader(), offset, limit, moneyScale);
++        return new AdbcResultSet(getSession(), this, batches, fields, offset, limit, moneyScale);
 +    }
 +
 +    @Override
@@ -3646,6 +4057,14 @@ index 0000000..f0b5806
 +        return cancelled || getSession().getProgressMonitor().isCanceled();
 +    }
 +
++    /** Reads the rest of the result into memory, before other work on the connection makes the driver drop it. */
++    void saveResult() {
++        AdbcBatches current = batches;
++        if (current != null) {
++            current.save();
++        }
++    }
++
 +    void cancelNative() throws AdbcException {
 +        org.apache.arrow.adbc.core.AdbcStatement current = statement;
 +        if (current != null) {
@@ -3657,8 +4076,8 @@ index 0000000..f0b5806
 +    public void close() throws DBException {
 +        try {
 +            // An opened result set owns the Arrow stream and closes it itself
-+            if (queryResult != null && !resultSetOpened) {
-+                getSession().getDataSource().closeResult(this, queryResult);
++            if (batches != null && !resultSetOpened) {
++                getSession().getDataSource().closeResult(this, batches);
 +            }
 +            if (statement != null) {
 +                statement.close();
@@ -3667,6 +4086,7 @@ index 0000000..f0b5806
 +            log.debug("Error closing ADBC statement", e);
 +        } finally {
 +            queryResult = null;
++            batches = null;
 +            statement = null;
 +            super.close();
 +        }

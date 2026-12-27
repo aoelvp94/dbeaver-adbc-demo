@@ -45,9 +45,10 @@ import java.util.List;
  */
 public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialogPageProvider {
 
-    // DuckDB and SQLite open a file; custom drivers take an address, and their defaults are not in plugin.xml.
-    // The wizard keeps one page for all ADBC drivers, so the page has the controls of both and shows those that apply.
+    // DuckDB and SQLite open a file; the others take an address. The defaults of custom drivers are not in plugin.xml.
+    // The wizard keeps one page for all ADBC drivers, so the page has all controls and shows those that apply.
     private final List<Control> fileControls = new ArrayList<>();
+    private final List<Control> addressControls = new ArrayList<>();
     private final List<Control> customControls = new ArrayList<>();
     private TextWithOpenFile fileText;
     private TextWithOpenFile libraryText;
@@ -68,19 +69,18 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
         fileText = createFileField(database, "Database file");
         fileText.getTextControl().setMessage("Path of the database file, or :memory:");
         fileControls.add(fileText.getPanel());
-        addressText = createCustomField(database, "Database URI");
-        addressText.setMessage("postgresql://host:5432/database");
+        addressText = createTextField(database, "Database URI", addressControls);
 
         Composite library = UIUtils.createTitledComposite(page, "ADBC driver", 2, GridData.FILL_HORIZONTAL);
         UIUtils.createControlLabel(library, "Driver library");
         libraryText = createFileField(library, "ADBC driver library");
-        entrypointText = createCustomField(library, "Entrypoint");
+        entrypointText = createTextField(library, "Entrypoint", customControls);
         entrypointText.setMessage("Empty: found by the driver manager");
-        databaseOptionText = createCustomField(library, "Database option");
+        databaseOptionText = createTextField(library, "Database option", customControls);
         databaseOptionText.setToolTipText("Name of the driver's option that takes the database URI");
 
         createAuthPanel(page, 1);
-        customControls.add(getAuthPanelComposite());
+        addressControls.add(getAuthPanelComposite());
 
         createDriverPanel(page);
         setControl(page);
@@ -96,20 +96,22 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
     }
 
     @NotNull
-    private Text createCustomField(@NotNull Composite parent, @NotNull String label) {
-        customControls.add(UIUtils.createControlLabel(parent, label));
+    private Text createTextField(@NotNull Composite parent, @NotNull String label, @NotNull List<Control> controls) {
+        controls.add(UIUtils.createControlLabel(parent, label));
         Text field = new Text(parent, SWT.BORDER);
         field.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
         field.addModifyListener(e -> changed());
-        customControls.add(field);
+        controls.add(field);
         return field;
     }
 
     private void showDriverControls() {
         boolean embedded = isEmbedded();
         fileControls.forEach(control -> UIUtils.setControlVisible(control, embedded));
-        customControls.forEach(control -> UIUtils.setControlVisible(control, !embedded));
+        addressControls.forEach(control -> UIUtils.setControlVisible(control, !embedded));
         String defaultDriver = defaultValue(AdbcConstants.PARAM_DRIVER);
+        customControls.forEach(control -> UIUtils.setControlVisible(control, defaultDriver.isEmpty()));
+        addressText.setMessage(CommonUtils.notEmpty(site.getDriver().getSampleURL()));
         libraryText.getTextControl().setMessage(defaultDriver.isEmpty()
             ? "Library file, or name of an installed driver"
             : "Empty: the installed driver '" + defaultDriver + "'");
@@ -169,7 +171,7 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
         DBPConnectionConfiguration configuration = dataSource.getConnectionConfiguration();
         configuration.setDatabaseName(getDatabase());
         save(configuration, AdbcConstants.PARAM_DRIVER, libraryText.getText());
-        if (!isEmbedded()) {
+        if (defaultValue(AdbcConstants.PARAM_DRIVER).isEmpty()) {
             save(configuration, AdbcConstants.PARAM_ENTRYPOINT, entrypointText.getText());
             save(configuration, AdbcConstants.PARAM_DATABASE_OPTION, databaseOptionText.getText());
         }

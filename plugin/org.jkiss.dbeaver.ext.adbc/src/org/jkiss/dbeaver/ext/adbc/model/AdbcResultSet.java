@@ -16,20 +16,16 @@
  */
 package org.jkiss.dbeaver.ext.adbc.model;
 
-import org.apache.arrow.vector.FieldVector;
-import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.dictionary.Dictionary;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
-import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.data.DBDValueMeta;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
 import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -39,48 +35,42 @@ import java.util.List;
  */
 public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
-    private static final Log log = Log.getLog(AdbcResultSet.class);
-
     // A batch can hold a whole result (PostgreSQL). Converted at once, all its values would be in memory together
     private static final int CHUNK_ROWS = 8192;
 
     private final AdbcSession session;
     private final AdbcStatement statement;
-    private final ArrowReader reader;
+    private final AdbcBatches batches;
     private final long limit;
     private final int moneyScale;
     private long toSkip;
     private final List<AdbcAttributeMeta> attributes = new ArrayList<>();
-    private List<FieldVector> vectors;
     // The converted values of the current chunk, by column
     private Object[][] columns;
     private int chunkStart;
     private int chunkEnd;
-    private VectorSchemaRoot root;
+    private int batchRows;
     private int batchRow = -1;
     private long fetched;
 
     AdbcResultSet(
         @NotNull AdbcSession session,
         @NotNull AdbcStatement statement,
-        @NotNull ArrowReader reader,
+        @NotNull AdbcBatches batches,
+        @NotNull List<Field> fields,
         long offset,
         long limit,
         int moneyScale
-    ) throws DBCException {
+    ) {
         this.session = session;
         this.statement = statement;
-        this.reader = reader;
+        this.batches = batches;
         this.toSkip = offset;
         this.limit = limit;
         this.moneyScale = moneyScale;
-        try {
-            this.root = reader.getVectorSchemaRoot();
-        } catch (IOException e) {
-            throw new DBCException("Error reading Arrow schema", e);
-        }
         int index = 0;
-        for (Field field : root.getSchema().getFields()) {
+        ArrowReader reader = batches.getReader();
+        for (Field field : fields) {
             Dictionary dictionary = ArrowValues.dictionary(field, reader);
             attributes.add(new AdbcAttributeMeta(field, dictionary == null ? field : dictionary.getVector().getField(), index++));
         }
@@ -106,7 +96,7 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         }
         Object[] values = columns[index];
         if (values == null) {
-            values = columns[index] = ArrowValues.readColumn(vectors.get(index), chunkStart, chunkEnd - chunkStart, reader);
+            values = columns[index] = batches.readColumn(index, chunkStart, chunkEnd - chunkStart);
             if (PostgresTypes.isMoney(attributes.get(index).getArrowField())) {
                 for (int row = 0; row < values.length; row++) {
                     values[row] = PostgresTypes.money(values[row], moneyScale);
@@ -145,7 +135,7 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
             if (limit > 0 && fetched >= limit) {
                 return false;
             }
-            if (columns == null || batchRow + 1 >= root.getRowCount()) {
+            if (columns == null || batchRow + 1 >= batchRows) {
                 if (!loadNextBatch()) {
                     return false;
                 }
@@ -166,7 +156,7 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
     private boolean loadNextBatch() throws DBCException {
         try {
-            if (!session.getDataSource().fetchExclusively(statement, adbc -> reader.loadNextBatch())) {
+            if (!session.getDataSource().fetchExclusively(statement, adbc -> batches.next())) {
                 return false;
             }
         } catch (DBCException e) {
@@ -174,16 +164,16 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         } catch (Exception e) {
             throw new DBCException("Error reading Arrow batch", e);
         }
-        vectors = root.getFieldVectors();
+        batchRows = batches.getRowCount();
         startChunk(0);
         batchRow = -1;
         return true;
     }
 
     private void startChunk(int row) {
-        columns = new Object[vectors.size()][];
+        columns = new Object[attributes.size()][];
         chunkStart = row;
-        chunkEnd = Math.min(row + CHUNK_ROWS, root.getRowCount());
+        chunkEnd = Math.min(row + CHUNK_ROWS, batchRows);
     }
 
     @Override
@@ -216,10 +206,6 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
     @Override
     public void close() {
-        try {
-            session.getDataSource().closeResult(statement, reader);
-        } catch (Exception e) {
-            log.debug("Error closing Arrow reader", e);
-        }
+        session.getDataSource().closeResult(statement, batches);
     }
 }

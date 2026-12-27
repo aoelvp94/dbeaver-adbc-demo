@@ -73,7 +73,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         T run(@NotNull AdbcConnection connection) throws Exception;
     }
 
-    private final SQLDialect dialect = new AdbcDialect();
+    private volatile SQLDialect dialect = new AdbcDialect();
     private final long id = AbstractExecutionContext.generateContextId();
     private final DBPExclusiveResource exclusiveLock = new SimpleExclusiveLock();
     // Fair, so that a long fetch, which takes it once per batch, does not starve other threads
@@ -157,7 +157,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                 "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
                 exposed ? null : e);
         }
-        info = new AdbcDataSourceInfo(driverLib);
+        info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion());
+        if (connection.isMySQL()) {
+            dialect = new AdbcMySQLDialect();
+        }
     }
 
     /**
@@ -195,6 +198,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return connection != null && connection.isResultBuffered();
     }
 
+    void limitRows(long limit) throws AdbcException {
+        connection.limitRows(limit);
+    }
+
     int readMoneyScale() throws AdbcException, IOException {
         return connection.readMoneyScale();
     }
@@ -219,7 +226,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     <T> T callExclusively(@NotNull DBRProgressMonitor monitor, @NotNull ConnectionCall<T> call) throws Exception {
         lockConnection(monitor);
         try {
-            T result = call.run(getAdbcConnection());
+            saveUnfinishedResult();
+            AdbcConnection adbc = getAdbcConnection();
+            limitRows(0);
+            T result = call.run(adbc);
             setStatements(null, null);
             return result;
         } finally {
@@ -240,6 +250,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     ) throws Exception {
         lockConnection(statement.getSession().getProgressMonitor());
         try {
+            saveUnfinishedResult();
             prepare.run(getAdbcConnection());
             setStatements(statement, null);
             // A cancel that came before the line above did not interrupt anything for this statement
@@ -279,17 +290,35 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     /**
-     * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
-     * statement is cancelled, this interrupts it first.
+     * The MySQL driver sends one result at a time and drops the rest of it, without an error, when anything else runs
+     * on the connection. An interrupt during this stops the unfinished statement.
      */
-    void closeResult(@NotNull AdbcStatement statement, @NotNull AutoCloseable result) throws Exception {
+    private void saveUnfinishedResult() {
+        AdbcStatement unfinished = unfinishedStatement;
+        if (unfinished != null && connection != null && connection.isMySQL()) {
+            unfinished.saveResult();
+        }
+    }
+
+    /**
+     * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
+     * statement is cancelled, this interrupts it first. The MySQL driver receives all remaining rows, so this always
+     * interrupts it if there are any.
+     */
+    void closeResult(@NotNull AdbcStatement statement, @NotNull AdbcBatches result) {
         boolean locked = false;
+        boolean mysql = connection != null && connection.isMySQL();
         try {
-            if (statement.isCancelled()) {
-                interrupt(statement);
+            if (statement.isCancelled() || mysql) {
+                if (statement.isCancelled()) {
+                    interrupt(statement);
+                }
                 // Another call may be computing the result; it goes on with its own work once that stops
                 while (!locked && unfinishedStatement == statement) {
                     locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
+                }
+                if (locked && mysql && unfinishedStatement == statement && !statement.isCancelled() && hasMoreRows(result)) {
+                    interrupt(statement);
                 }
             }
         } catch (InterruptedException e) {
@@ -302,6 +331,14 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             if (locked) {
                 connectionLock.unlock();
             }
+        }
+    }
+
+    private static boolean hasMoreRows(@NotNull AdbcBatches result) {
+        try {
+            return result.next();
+        } catch (Exception e) {
+            return false; // the result has ended
         }
     }
 
@@ -342,7 +379,9 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         try {
             cancelStatements(s -> s == statement);
         } catch (AdbcException e) {
-            log.debug("Error cancelling ADBC statement", e); // not all drivers implement it
+            if (e.getStatus() != AdbcStatusCode.INVALID_STATE) { // nothing to cancel
+                log.debug("Error cancelling ADBC statement", e); // not all drivers implement it
+            }
         }
     }
 
@@ -375,7 +414,17 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
      */
     void cancel(@NotNull Predicate<AdbcStatement> filter) throws DBCException {
         try {
-            cancelStatements(filter);
+            try {
+                cancelStatements(filter);
+            } catch (AdbcException e) {
+                // The MySQL driver says this if the query has ended, or is only about to start
+                if (e.getStatus() != AdbcStatusCode.INVALID_STATE) {
+                    throw e;
+                }
+                if (runsAfterWait(filter)) {
+                    cancelStatements(filter);
+                }
+            }
         } catch (AdbcException e) {
             if (e.getStatus() != AdbcStatusCode.NOT_IMPLEMENTED) {
                 throw new DBCException("Error cancelling ADBC statement", e);
@@ -420,7 +469,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     @NotNull
     @Override
     public DBPDataSourceInfo getInfo() {
-        return info == null ? new AdbcDataSourceInfo("?") : info;
+        return info == null ? new AdbcDataSourceInfo("?", null, null) : info;
     }
 
     @NotNull
