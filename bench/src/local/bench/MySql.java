@@ -83,7 +83,7 @@ public class MySql {
                 expect("`a``b\"c`", dialect.getQuotedIdentifier("a`b\"c", true, true));
                 expect("a`b", dialect.getUnquotedIdentifier("`a``b`", true));
                 expect("'it''s \\\\'", dialect.getQuotedString("it's \\"));
-                expect("MySQL", s.ds().getInfo().getDatabaseProductName());
+                expect(uri.startsWith("mariadb:") ? "MariaDB" : "MySQL", s.ds().getInfo().getDatabaseProductName());
                 System.out.println("  " + s.ds().getInfo().getDatabaseProductVersion());
             }
         });

@@ -19,6 +19,7 @@ package org.jkiss.dbeaver.ext.adbc.model;
 import org.apache.arrow.adbc.core.AdbcConnection;
 import org.apache.arrow.adbc.core.AdbcException;
 import org.apache.arrow.adbc.core.AdbcStatusCode;
+import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
@@ -145,7 +146,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             database = addCredentials(database, user, password);
         } else if (DATABRICKS_URI.matcher(database).lookingAt()) {
             database = addDatabricksLogin(database, password, options);
-            dialect = new AdbcDatabricksDialect();
+            dialect = new AdbcDatabricksDialect("Databricks");
         } else {
             if (!user.isEmpty()) {
                 options.put("username", user);
@@ -167,9 +168,24 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                 "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
                 exposed ? null : e);
         }
+        if (connection.isSparkThrift()) {
+            close();
+            throw new DBException(
+                "The Spark ADBC driver returns at most 65536 rows over Thrift, without an error. Connect with Spark Connect instead (api=connect).");
+        }
         info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion());
         if (connection.isMySQL()) {
             dialect = new AdbcMySQLDialect();
+        } else if (connection.isRedshift()) {
+            dialect = new AdbcBackslashDialect("Redshift");
+        } else if (connection.isClickHouse()) {
+            dialect = new AdbcClickHouseDialect();
+        } else if (connection.isTrino()) {
+            dialect = new AdbcTrinoDialect();
+        } else if (connection.isSpark()) {
+            dialect = new AdbcDatabricksDialect("Spark");
+        } else if ("Apache DataFusion".equals(connection.getProductName())) {
+            dialect = new AdbcDataFusionDialect();
         }
     }
 
@@ -247,6 +263,32 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return connection != null && connection.isResultBuffered();
     }
 
+    /** True if a row limit goes at the end of the query. */
+    boolean isLimitAppended() {
+        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark());
+    }
+
+    boolean isTrino() {
+        return connection != null && connection.isTrino();
+    }
+
+    boolean isClickHouse() {
+        return connection != null && connection.isClickHouse();
+    }
+
+    @NotNull
+    List<Field> describe(@NotNull String query, @NotNull List<Field> fields) {
+        return connection.describe(query, fields);
+    }
+
+    void cancelNative(@NotNull org.apache.arrow.adbc.core.AdbcStatement statement, @NotNull String queryId) throws AdbcException {
+        if (isClickHouse()) {
+            connection.killQuery(queryId);
+        } else {
+            statement.cancel();
+        }
+    }
+
     void limitRows(long limit) throws AdbcException {
         connection.limitRows(limit);
     }
@@ -257,10 +299,16 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     @NotNull
     org.apache.arrow.adbc.core.AdbcStatement createNativeStatement() throws DBCException, AdbcException {
+        return createNativeStatement(AdbcNativeConnection.newId());
+    }
+
+    /** @param queryId for {@link #cancelNative} */
+    @NotNull
+    org.apache.arrow.adbc.core.AdbcStatement createNativeStatement(@NotNull String queryId) throws DBCException, AdbcException {
         if (connection == null) {
             throw new DBCException("ADBC connection is closed");
         }
-        return connection.createStatement();
+        return connection.createStatement(queryId);
     }
 
     /**
@@ -331,6 +379,9 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                     finished(statement);
                 }
             }
+            if (!hasRows && statement.isCancelled()) {
+                throw new DBCException("Query cancelled"); // the Redshift driver ends the result without an error
+            }
             return hasRows;
         } finally {
             setStatements(null, unfinishedStatement);
@@ -339,12 +390,13 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     /**
-     * The MySQL driver sends one result at a time and drops the rest of it, without an error, when anything else runs
-     * on the connection. An interrupt during this stops the unfinished statement.
+     * The MySQL, MariaDB and Trino drivers send one result at a time and drop the rest of it, without an error, when
+     * anything else runs on the connection. The Redshift driver refuses the other work. An interrupt during this stops the unfinished
+     * statement.
      */
     private void saveUnfinishedResult() {
         AdbcStatement unfinished = unfinishedStatement;
-        if (unfinished != null && connection != null && connection.isMySQL()) {
+        if (unfinished != null && connection != null && connection.isSingleResult()) {
             unfinished.saveResult();
         }
     }
@@ -352,13 +404,13 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     /**
      * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
      * statement is cancelled, this interrupts it first. The MySQL driver receives all remaining rows, so this always
-     * interrupts it if there are any.
+     * interrupts it if there are any. The Redshift driver receives them too and has no way to stop, so other work waits.
      */
     void closeResult(@NotNull AdbcStatement statement, @NotNull AdbcBatches result) {
         boolean locked = false;
-        boolean mysql = connection != null && connection.isMySQL();
+        boolean single = connection != null && connection.isSingleResult();
         try {
-            if (statement.isCancelled() || mysql) {
+            if (statement.isCancelled() || single) {
                 if (statement.isCancelled()) {
                     interrupt(statement);
                 }
@@ -366,7 +418,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                 while (!locked && unfinishedStatement == statement) {
                     locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
                 }
-                if (locked && mysql && unfinishedStatement == statement && !statement.isCancelled() && hasMoreRows(result)) {
+                if (locked && connection.isMySQL() && unfinishedStatement == statement && !statement.isCancelled() && hasMoreRows(result)) {
                     interrupt(statement);
                 }
             }
@@ -654,9 +706,11 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                 List<AdbcCatalog> result = catalogs;
                 if (result == null) {
                     result = new ArrayList<>();
-                    // The Databricks driver runs a query for each schema to list tables, so a schema reads its own when opened
+                    // The Databricks and Spark drivers run queries for each schema to list tables, so a schema reads its own when opened
                     boolean lazy = dialect instanceof AdbcDatabricksDialect;
-                    for (AdbcObjects.CatalogInfo catalogInfo : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc)) {
+                    List<AdbcObjects.CatalogInfo> infos = isClickHouse() ? connection.readClickHouseTables()
+                        : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc);
+                    for (AdbcObjects.CatalogInfo catalogInfo : infos) {
                         result.add(new AdbcCatalog(this, catalogInfo));
                     }
                     catalogs = result;

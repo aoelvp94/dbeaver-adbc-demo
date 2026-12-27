@@ -122,7 +122,8 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
                     String catalogName = schema.getParentObject().getName();
                     Schema arrowSchema;
                     try {
-                        arrowSchema = adbc.getTableSchema(
+                        // The ClickHouse driver reads only the default database, and has no types such as DateTime
+                        arrowSchema = getDataSource().isClickHouse() ? readResultSchema() : adbc.getTableSchema(
                             catalogName.isEmpty() ? null : catalogName,
                             schema.getName().isEmpty() ? null : schema.getName(),
                             name);
@@ -150,10 +151,11 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
 
     @NotNull
     private Schema readResultSchema() throws Exception {
+        String query = "SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0";
         try (AdbcStatement statement = getDataSource().createNativeStatement()) {
-            statement.setSqlQuery("SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0");
+            statement.setSqlQuery(query);
             try (AdbcStatement.QueryResult result = statement.executeQuery()) {
-                return result.getReader().getVectorSchemaRoot().getSchema();
+                return new Schema(getDataSource().describe(query, result.getReader().getVectorSchemaRoot().getSchema().getFields()));
             }
         }
     }
@@ -216,8 +218,12 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
         // The database applies the limit. Without it, the PostgreSQL driver reads the whole table before the first row,
         // and DuckDB computes all of an unread result when the next query starts.
         if (maxRows > 0) {
+            boolean trino = getDataSource().isTrino(); // needs the offset first
+            if (firstRow > 0 && trino) {
+                query.append("\nOFFSET ").append(firstRow);
+            }
             query.append("\nLIMIT ").append(maxRows);
-            if (firstRow > 0) {
+            if (firstRow > 0 && !trino) {
                 query.append(" OFFSET ").append(firstRow);
             }
         }
