@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Bundled drivers: `adbc_duckdb`, `adbc_sqlite`, `adbc_custom`.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Bundled drivers: `adbc_duckdb`, `adbc_sqlite`, `adbc_custom`.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -123,18 +123,20 @@ On DuckDB, numeric, decimal, string, binary, boolean, date, timestamp and nested
 
 On SQLite, integer columns are JDBC `Integer` vs ADBC `Long` (SQLite has no distinct integer widths); values compared equal.
 
+`local.bench.TableData` reads every table the way the Data tab does (pages, counts, sorting, and a filter on each column by one of its values) and compares the column types of the table with those of the result.
+
 A wider set of 55 single-type and edge-case tables is covered in [Type coverage](bench/BENCH.md#type-coverage).
 
 ## Known gaps
 
 - No `.ui` connection wizard page; connections are opened with a connection string or driver properties.
-- No `DBSDataContainer`, so some data-editor actions that go through that interface are missing.
+- The Data tab is read-only, and its SQL uses double-quoted names and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
+- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, or PostgreSQL `json` and `xml`. A condition typed into the filter bar in the database's own syntax does.
 - No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The PostgreSQL driver returns types without an Arrow equivalent in the server's binary format. The plugin converts `uuid`, `inet`, `cidr`, `macaddr`, `xml`, `bit`, `timetz`, `money` and the built-in range and multirange types (`tstzrange` in UTC). The others, such as `point`, `tsvector`, `jsonpath`, `pg_lsn`, `regclass`, arrays of ranges and your own range types, still show as raw bytes. Casting to `text` in the query shows them correctly.
-- The table editor lists DuckDB `ENUM` columns as `UTINYINT`; query results show the values as `VARCHAR`.
 - If a SQLite column changes type after the first batch of rows, the result is cut short, because the ADBC driver fixes column types from the first rows. DBeaver shows only the rows read before the error (2,048 of 3,000 in the test table), with no visible message; the error is only in the workspace's `.metadata/.log`.
 
 An earlier version of this list said the table editor column list was empty. It is not: the editor loads every column (`screenshots/table-editor.png` reports "11 items" for the 11 columns of `wide_100k`), but under Xvfb the rows were not painted. On a native macOS build the editor shows names, types and positions (`screenshots/table-editor-macos.png`).
