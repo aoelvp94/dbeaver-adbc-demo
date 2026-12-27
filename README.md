@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_custom`. The native driver libraries are not included.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_databricks`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -57,6 +57,7 @@ In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
 
 - DuckDB and SQLite: the database file (or `:memory:`) and the driver library, for example `libduckdb.dylib`. Without a library, the ADBC driver manager looks for an installed driver named `duckdb` or `sqlite`.
 - MySQL: the database URI, the user and password, and the driver library (see [MySQL](#mysql)).
+- Databricks: the address of a SQL warehouse and the driver library; sign in with the browser or a token (see [Databricks](#databricks)).
 - Custom: the database URI, the driver library or the name of an installed driver, and the user and password. The driver's entrypoint and the name of the option that takes the URI are optional.
 
 Other ADBC options go in the "Driver properties" tab. A connection string on the command line works too:
@@ -96,6 +97,25 @@ What the plugin does differently for this driver:
 - Names go in backticks, and backslashes in filter values are escaped.
 
 `local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. The speed compared with JDBC has not been measured.
+
+### Databricks
+
+Choose Databricks and use the "Server hostname" and "HTTP path" from the warehouse's connection details:
+
+```text
+databricks://<server hostname>:443<HTTP path>
+```
+
+Leave the password empty to sign in with the browser, or enter an access token there. The user name is not used. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/databricks/) (Apache 2.0). Tested with driver 0.5.0 on macOS arm64 and a serverless warehouse of the Databricks Free Edition, signing in with the browser. The token was only tested with a local stand-in server.
+
+What the plugin does differently for this driver:
+
+- Browser sign-in uses the driver's separate options instead of the URI. With a URI, a library that the driver uses completes only the first sign-in of each process, so every later connection in the same DBeaver would hang. This still happens if the URI has `authType=OauthU2M` or parameters other than `catalog` and `schema`.
+- The driver runs a query per schema to list tables, so the plugin reads the tables of a schema when you open it.
+- The driver does not report table columns, so the plugin takes them from an empty query on the table.
+- Names go in backticks, and quotes in filter values are escaped with a backslash, as some Databricks versions read `'it''s'` as `its`.
+
+`local.bench.Databricks <driver library> <uri>` checks this. It only reads, and may open the browser twice to sign in. The speed has not been measured.
 
 ### macOS (Apple Silicon)
 
@@ -169,9 +189,10 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 ## Known gaps
 
 - DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
-- The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
+- The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL and Databricks) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
 - Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, or MySQL `JSON`. A condition typed into the filter bar in the database's own syntax does.
 - No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
+- Databricks views show as tables, because the driver does not tell them apart. "Driver properties" do not work together with a token, as the driver accepts no other options next to a URI.
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.

@@ -18,7 +18,9 @@ package org.jkiss.dbeaver.ext.adbc.model;
 
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
+import org.jkiss.dbeaver.model.exec.DBCException;
 import org.jkiss.dbeaver.model.meta.Association;
 import org.jkiss.dbeaver.model.meta.Property;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
@@ -34,14 +36,24 @@ public class AdbcSchema implements DBSSchema {
 
     private final AdbcCatalog catalog;
     private final String name;
-    private final List<AdbcTable> tables = new ArrayList<>();
+    // Null until they are read
+    private volatile List<AdbcTable> tables;
 
     AdbcSchema(@NotNull AdbcCatalog catalog, @NotNull AdbcObjects.SchemaInfo info) {
         this.catalog = catalog;
         this.name = CommonUtils.notEmpty(info.name());
-        for (AdbcObjects.TableInfo tableInfo : info.tables()) {
-            tables.add(new AdbcTable(this, tableInfo));
+        if (info.tables() != null) {
+            this.tables = createTables(info.tables());
         }
+    }
+
+    @NotNull
+    private List<AdbcTable> createTables(@NotNull List<AdbcObjects.TableInfo> infos) {
+        List<AdbcTable> result = new ArrayList<>();
+        for (AdbcObjects.TableInfo tableInfo : infos) {
+            result.add(new AdbcTable(this, tableInfo));
+        }
+        return result;
     }
 
     @NotNull
@@ -75,18 +87,34 @@ public class AdbcSchema implements DBSSchema {
     }
 
     @Association
-    public List<AdbcTable> getTables(@NotNull DBRProgressMonitor monitor) {
-        return tables;
+    public List<AdbcTable> getTables(@NotNull DBRProgressMonitor monitor) throws DBException {
+        List<AdbcTable> cached = tables;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            return getDataSource().callExclusively(monitor, adbc -> {
+                // Another thread may have read them while this one waited
+                if (tables == null) {
+                    tables = createTables(AdbcObjects.readTables(adbc, catalog.getName(), name));
+                }
+                return tables;
+            });
+        } catch (DBException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DBCException("Error reading the tables of schema '" + name + "'", e);
+        }
     }
 
     @Override
-    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) {
-        return tables;
+    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) throws DBException {
+        return getTables(monitor);
     }
 
     @Override
-    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) {
-        return AdbcCatalog.findByName(tables, childName);
+    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) throws DBException {
+        return AdbcCatalog.findByName(getTables(monitor), childName);
     }
 
     @NotNull

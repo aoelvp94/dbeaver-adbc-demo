@@ -65,10 +65,10 @@ index 0000000..c32b921
 +</project>
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
 new file mode 100644
-index 0000000..7602f78
+index 0000000..bcd3c9e
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,214 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -94,6 +94,7 @@ index 0000000..7602f78
 +import org.eclipse.swt.layout.GridLayout;
 +import org.eclipse.swt.widgets.Composite;
 +import org.eclipse.swt.widgets.Control;
++import org.eclipse.swt.widgets.Label;
 +import org.eclipse.swt.widgets.Text;
 +import org.jkiss.code.NotNull;
 +import org.jkiss.code.Nullable;
@@ -126,6 +127,7 @@ index 0000000..7602f78
 +    private Text addressText;
 +    private Text entrypointText;
 +    private Text databaseOptionText;
++    private Label loginHint;
 +    private Composite page;
 +    private boolean loading;
 +
@@ -152,6 +154,8 @@ index 0000000..7602f78
 +
 +        createAuthPanel(page, 1);
 +        addressControls.add(getAuthPanelComposite());
++        loginHint = new Label(page, SWT.WRAP);
++        loginHint.setLayoutData(new GridData(GridData.FILL_HORIZONTAL));
 +
 +        createDriverPanel(page);
 +        setControl(page);
@@ -188,6 +192,9 @@ index 0000000..7602f78
 +            : "Empty: the installed driver '" + defaultDriver + "'");
 +        databaseOptionText.setMessage("Empty: " + CommonUtils.toString(
 +            site.getDriver().getDriverParameter(AdbcConstants.PARAM_DATABASE_OPTION), AdbcConstants.DEFAULT_DATABASE_OPTION));
++        String hint = defaultValue(AdbcConstants.PARAM_LOGIN_HINT);
++        loginHint.setText(hint);
++        UIUtils.setControlVisible(loginHint, !hint.isEmpty());
 +        page.layout(true, true);
 +    }
 +
@@ -346,10 +353,10 @@ index 0000000..28ecac3
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
 new file mode 100644
-index 0000000..1921e12
+index 0000000..e7a0ea2
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,109 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
@@ -422,6 +429,18 @@ index 0000000..1921e12
 +                    <parameter name="adbc.database-option" value="uri"/>
 +                </driver>
 +                <driver
++                    id="adbc_databricks"
++                    label="Databricks (ADBC)"
++                    description="Databricks SQL warehouses through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="databricks://host:443/sql/1.0/warehouses/id"
++                    customDriverLoader="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="databricks"/>
++                    <parameter name="adbc.login-hint" value="Password: an access token. Leave it empty to sign in with the browser. The user name is not used."/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
 +                    id="adbc_custom"
 +                    label="Custom ADBC driver"
 +                    description="Any ADBC driver library or driver manifest installed with dbc"
@@ -469,10 +488,10 @@ index 0000000..e708a86
 +</project>
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java
 new file mode 100644
-index 0000000..24935b1
+index 0000000..67cb860
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,32 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -497,6 +516,8 @@ index 0000000..24935b1
 +    public static final String PARAM_DRIVER = "adbc.driver";
 +    public static final String PARAM_ENTRYPOINT = "adbc.entrypoint";
 +    public static final String PARAM_DATABASE_OPTION = "adbc.database-option";
++    /** What the connection form says about the user name and password. */
++    public static final String PARAM_LOGIN_HINT = "adbc.login-hint";
 +
 +    public static final String DEFAULT_DATABASE_OPTION = "uri";
 +
@@ -823,10 +844,10 @@ index 0000000..2239ada
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcObjects.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcObjects.java
 new file mode 100644
-index 0000000..6597afe
+index 0000000..718f089
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcObjects.java
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,110 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -864,6 +885,9 @@ index 0000000..6597afe
 +    public record TableInfo(String name, String type) {
 +    }
 +
++    /**
++     * @param tables null if they were not read
++     */
 +    public record SchemaInfo(String name, List<TableInfo> tables) {
 +    }
 +
@@ -874,8 +898,36 @@ index 0000000..6597afe
 +    }
 +
 +    public static List<CatalogInfo> readTables(AdbcConnection connection) throws AdbcException, IOException {
++        return read(connection, AdbcConnection.GetObjectsDepth.TABLES, null, null);
++    }
++
++    public static List<CatalogInfo> readSchemas(AdbcConnection connection) throws AdbcException, IOException {
++        return read(connection, AdbcConnection.GetObjectsDepth.DB_SCHEMAS, null, null);
++    }
++
++    /**
++     * Reads the tables of one schema. The names go to the driver as patterns, so they may match other schemas too.
++     */
++    public static List<TableInfo> readTables(AdbcConnection connection, String catalog, String schema) throws AdbcException, IOException {
++        List<TableInfo> result = new ArrayList<>();
++        for (CatalogInfo catalogInfo : read(connection, AdbcConnection.GetObjectsDepth.TABLES, catalog, schema)) {
++            for (SchemaInfo schemaInfo : catalogInfo.schemas()) {
++                if (catalog.equals(catalogInfo.name()) && schema.equals(schemaInfo.name()) && schemaInfo.tables() != null) {
++                    result.addAll(schemaInfo.tables());
++                }
++            }
++        }
++        return result;
++    }
++
++    private static List<CatalogInfo> read(
++        AdbcConnection connection,
++        AdbcConnection.GetObjectsDepth depth,
++        String catalogPattern,
++        String schemaPattern
++    ) throws AdbcException, IOException {
 +        List<CatalogInfo> result = new ArrayList<>();
-+        try (ArrowReader reader = connection.getObjects(AdbcConnection.GetObjectsDepth.TABLES, null, null, null, null, null)) {
++        try (ArrowReader reader = connection.getObjects(depth, catalogPattern, schemaPattern, null, null, null)) {
 +            while (reader.loadNextBatch()) {
 +                VectorSchemaRoot root = reader.getVectorSchemaRoot();
 +                ArrowColumnReader catalogName = ArrowValues.reader(root.getVector("catalog_name"));
@@ -885,9 +937,9 @@ index 0000000..6597afe
 +                    List<?> schemaList = schemas.isNull(row) ? List.of() : schemas.getObject(row);
 +                    for (Object schemaObj : schemaList) {
 +                        Map<?, ?> schema = (Map<?, ?>) schemaObj;
-+                        List<TableInfo> tables = new ArrayList<>();
++                        List<TableInfo> tables = depth == AdbcConnection.GetObjectsDepth.TABLES ? new ArrayList<>() : null;
 +                        Object tableList = schema.get("db_schema_tables");
-+                        if (tableList instanceof List<?> list) {
++                        if (tables != null && tableList instanceof List<?> list) {
 +                            for (Object tableObj : list) {
 +                                Map<?, ?> table = (Map<?, ?>) tableObj;
 +                                tables.add(new TableInfo(str(table.get("table_name")), str(table.get("table_type"))));
@@ -2451,10 +2503,10 @@ index 0000000..0add624
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..e0fe358
+index 0000000..d5b7ee4
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,650 @@
+@@ -0,0 +1,701 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2502,6 +2554,7 @@ index 0000000..e0fe358
 +import org.jkiss.utils.CommonUtils;
 +
 +import java.io.IOException;
++import java.net.URLDecoder;
 +import java.net.URLEncoder;
 +import java.nio.charset.StandardCharsets;
 +import java.util.*;
@@ -2509,6 +2562,7 @@ index 0000000..e0fe358
 +import java.util.concurrent.TimeUnit;
 +import java.util.concurrent.locks.ReentrantLock;
 +import java.util.function.Predicate;
++import java.util.regex.Matcher;
 +import java.util.regex.Pattern;
 +
 +/**
@@ -2519,6 +2573,11 @@ index 0000000..e0fe358
 +
 +    private static final Log log = Log.getLog(AdbcDataSource.class);
 +    private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
++    private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
++    private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
++    // Other parameters than these have no option of the same name
++    private static final Pattern DATABRICKS_PARTS = Pattern.compile(
++        "databricks://(?<host>[^/:?]+)(?::(?<port>\\d+))?(?<path>/[^?]*)(?:\\?(?<query>(?:catalog|schema)=[^&]*(?:&(?:catalog|schema)=[^&]*)*))?");
 +    private static final long LOCK_POLL_MS = 100;
 +    private static final long CANCEL_WAIT_MS = 1000;
 +
@@ -2593,6 +2652,9 @@ index 0000000..e0fe358
 +        String password = CommonUtils.notEmpty(connectionInfo.getUserPassword());
 +        if (POSTGRESQL_URI.matcher(database).lookingAt()) {
 +            database = addCredentials(database, user, password);
++        } else if (DATABRICKS_URI.matcher(database).lookingAt()) {
++            database = addDatabricksLogin(database, password, options);
++            dialect = new AdbcDatabricksDialect();
 +        } else {
 +            if (!user.isEmpty()) {
 +                options.put("username", user);
@@ -2636,6 +2698,45 @@ index 0000000..e0fe358
 +            result.append(separator).append("password=").append(encode(password));
 +        }
 +        return result.toString();
++    }
++
++    /**
++     * The password is an access token. The Databricks driver accepts no other options next to the URI, so the token goes
++     * into it. Without a token, and without a login in the URI, the user signs in with the browser.
++     *
++     * @return the URI, or an empty string if the options have all of it
++     */
++    @NotNull
++    static String addDatabricksLogin(@NotNull String uri, @NotNull String token, @NotNull Map<String, String> options) {
++        if (DATABRICKS_LOGIN.matcher(uri).find()) {
++            return uri;
++        }
++        char separator = uri.indexOf('?') < 0 ? '?' : '&';
++        if (!token.isEmpty()) {
++            return uri + separator + "accessToken=" + encode(token);
++        }
++        // With a URI, the driver leaves the sign-in to a library that completes only the first one of each process: later
++        // connections would wait for it in vain. The driver's own sign-in has no such limit but needs separate options.
++        Matcher parts = DATABRICKS_PARTS.matcher(uri);
++        if (!parts.matches()) {
++            return uri + separator + "authType=OauthU2M";
++        }
++        options.put("databricks.server_hostname", parts.group("host"));
++        if (parts.group("port") != null) {
++            options.put("databricks.port", parts.group("port"));
++        }
++        options.put("databricks.http_path", parts.group("path"));
++        if (parts.group("query") != null) {
++            for (String parameter : parts.group("query").split("&")) {
++                int equals = parameter.indexOf('=');
++                options.put(
++                    "databricks." + parameter.substring(0, equals),
++                    URLDecoder.decode(parameter.substring(equals + 1), StandardCharsets.UTF_8));
++            }
++        }
++        options.put("databricks.auth_type", "external-browser");
++        options.put("databricks.oauth.external_browser.timeout", "2m");
++        return "";
 +    }
 +
 +    @NotNull
@@ -3062,7 +3163,9 @@ index 0000000..e0fe358
 +                List<AdbcCatalog> result = catalogs;
 +                if (result == null) {
 +                    result = new ArrayList<>();
-+                    for (AdbcObjects.CatalogInfo catalogInfo : AdbcObjects.readTables(adbc)) {
++                    // The Databricks driver runs a query for each schema to list tables, so a schema reads its own when opened
++                    boolean lazy = dialect instanceof AdbcDatabricksDialect;
++                    for (AdbcObjects.CatalogInfo catalogInfo : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc)) {
 +                        result.add(new AdbcCatalog(this, catalogInfo));
 +                    }
 +                    catalogs = result;
@@ -3241,6 +3344,110 @@ index 0000000..add9b70
 +        return true;
 +    }
 +
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
+new file mode 100644
+index 0000000..f240635
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
+@@ -0,0 +1,98 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.sql.SQLConstants;
++import org.jkiss.utils.ArrayUtils;
++import org.jkiss.utils.CommonUtils;
++
++/** What differs in Databricks: names in backticks, and strings in single or double quotes with backslash escapes. */
++public class AdbcDatabricksDialect extends AdbcDialect {
++
++    private static final String[][] IDENTIFIER_QUOTES = {{"`", "`"}};
++    private static final String[][] STRING_QUOTES = {{"'", "'"}, {"\"", "\""}};
++    private static final String[] EXECUTE_KEYWORDS = {"CALL"};
++    private static final String[] NON_TRANSACTION_KEYWORDS = ArrayUtils.concatArrays(
++        NON_TRANSACTIONAL_KEYWORDS, new String[]{SQLConstants.KEYWORD_EXPLAIN, "DESCRIBE", "DESC"});
++
++    @NotNull
++    @Override
++    public String getDialectName() {
++        return "Databricks";
++    }
++
++    @Nullable
++    @Override
++    public String[][] getIdentifierQuoteStrings() {
++        return IDENTIFIER_QUOTES;
++    }
++
++    @NotNull
++    @Override
++    protected String quoteIdentifier(@NotNull String str, @NotNull String[][] quoteStrings) {
++        return "`" + str.replace("`", "``") + "`";
++    }
++
++    @NotNull
++    @Override
++    public String[][] getStringQuoteStrings() {
++        return STRING_QUOTES;
++    }
++
++    /** Not {@code ''}: Databricks may read {@code 'it''s'} as two strings and join them to {@code its}. */
++    @NotNull
++    @Override
++    public String escapeString(@NotNull String string) {
++        return string.replace("\\", "\\\\").replace("'", "\\'");
++    }
++
++    @NotNull
++    @Override
++    public String unEscapeString(@Nullable String string) {
++        return CommonUtils.notEmpty(string).replaceAll("\\\\(.)", "$1");
++    }
++
++    @Override
++    public boolean isEscapeBackslash() {
++        return true;
++    }
++
++    @Override
++    public char getStringEscapeCharacter() {
++        return '\\';
++    }
++
++    @NotNull
++    @Override
++    public String[] getExecuteKeywords() {
++        return EXECUTE_KEYWORDS;
++    }
++
++    @NotNull
++    @Override
++    public String[] getNonTransactionKeywords() {
++        return NON_TRANSACTION_KEYWORDS;
++    }
++
++    @Nullable
++    @Override
++    public String[][] getBlockBoundStrings() {
++        return null;
++    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
 new file mode 100644
@@ -3691,10 +3898,10 @@ index 0000000..e43fe84
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java
 new file mode 100644
-index 0000000..e22eee6
+index 0000000..c2a34da
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,135 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3715,7 +3922,9 @@ index 0000000..e22eee6
 +
 +import org.jkiss.code.NotNull;
 +import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.DBException;
 +import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
++import org.jkiss.dbeaver.model.exec.DBCException;
 +import org.jkiss.dbeaver.model.meta.Association;
 +import org.jkiss.dbeaver.model.meta.Property;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
@@ -3731,14 +3940,24 @@ index 0000000..e22eee6
 +
 +    private final AdbcCatalog catalog;
 +    private final String name;
-+    private final List<AdbcTable> tables = new ArrayList<>();
++    // Null until they are read
++    private volatile List<AdbcTable> tables;
 +
 +    AdbcSchema(@NotNull AdbcCatalog catalog, @NotNull AdbcObjects.SchemaInfo info) {
 +        this.catalog = catalog;
 +        this.name = CommonUtils.notEmpty(info.name());
-+        for (AdbcObjects.TableInfo tableInfo : info.tables()) {
-+            tables.add(new AdbcTable(this, tableInfo));
++        if (info.tables() != null) {
++            this.tables = createTables(info.tables());
 +        }
++    }
++
++    @NotNull
++    private List<AdbcTable> createTables(@NotNull List<AdbcObjects.TableInfo> infos) {
++        List<AdbcTable> result = new ArrayList<>();
++        for (AdbcObjects.TableInfo tableInfo : infos) {
++            result.add(new AdbcTable(this, tableInfo));
++        }
++        return result;
 +    }
 +
 +    @NotNull
@@ -3772,18 +3991,34 @@ index 0000000..e22eee6
 +    }
 +
 +    @Association
-+    public List<AdbcTable> getTables(@NotNull DBRProgressMonitor monitor) {
-+        return tables;
++    public List<AdbcTable> getTables(@NotNull DBRProgressMonitor monitor) throws DBException {
++        List<AdbcTable> cached = tables;
++        if (cached != null) {
++            return cached;
++        }
++        try {
++            return getDataSource().callExclusively(monitor, adbc -> {
++                // Another thread may have read them while this one waited
++                if (tables == null) {
++                    tables = createTables(AdbcObjects.readTables(adbc, catalog.getName(), name));
++                }
++                return tables;
++            });
++        } catch (DBException e) {
++            throw e;
++        } catch (Exception e) {
++            throw new DBCException("Error reading the tables of schema '" + name + "'", e);
++        }
 +    }
 +
 +    @Override
-+    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) {
-+        return tables;
++    public Collection<? extends DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) throws DBException {
++        return getTables(monitor);
 +    }
 +
 +    @Override
-+    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) {
-+        return AdbcCatalog.findByName(tables, childName);
++    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) throws DBException {
++        return AdbcCatalog.findByName(getTables(monitor), childName);
 +    }
 +
 +    @NotNull
@@ -4094,10 +4329,10 @@ index 0000000..adcc54c
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
 new file mode 100644
-index 0000000..a55cb2b
+index 0000000..79f58c5
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,276 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -4116,6 +4351,9 @@ index 0000000..a55cb2b
 + */
 +package org.jkiss.dbeaver.ext.adbc.model;
 +
++import org.apache.arrow.adbc.core.AdbcException;
++import org.apache.arrow.adbc.core.AdbcStatement;
++import org.apache.arrow.adbc.core.AdbcStatusCode;
 +import org.apache.arrow.vector.types.pojo.Field;
 +import org.apache.arrow.vector.types.pojo.Schema;
 +import org.jkiss.code.NotNull;
@@ -4217,10 +4455,18 @@ index 0000000..a55cb2b
 +                List<AdbcTableColumn> result = columns;
 +                if (result == null) {
 +                    String catalogName = schema.getParentObject().getName();
-+                    Schema arrowSchema = adbc.getTableSchema(
-+                        catalogName.isEmpty() ? null : catalogName,
-+                        schema.getName().isEmpty() ? null : schema.getName(),
-+                        name);
++                    Schema arrowSchema;
++                    try {
++                        arrowSchema = adbc.getTableSchema(
++                            catalogName.isEmpty() ? null : catalogName,
++                            schema.getName().isEmpty() ? null : schema.getName(),
++                            name);
++                    } catch (AdbcException e) {
++                        if (e.getStatus() != AdbcStatusCode.NOT_IMPLEMENTED) {
++                            throw e;
++                        }
++                        arrowSchema = readResultSchema(); // the Databricks driver
++                    }
 +                    result = new ArrayList<>();
 +                    int position = 1;
 +                    for (Field field : arrowSchema.getFields()) {
@@ -4234,6 +4480,16 @@ index 0000000..a55cb2b
 +            throw e;
 +        } catch (Exception e) {
 +            throw new DBCException("Error reading schema of table '" + name + "'", e);
++        }
++    }
++
++    @NotNull
++    private Schema readResultSchema() throws Exception {
++        try (AdbcStatement statement = getDataSource().createNativeStatement()) {
++            statement.setSqlQuery("SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0");
++            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
++                return result.getReader().getVectorSchemaRoot().getSchema();
++            }
 +        }
 +    }
 +
