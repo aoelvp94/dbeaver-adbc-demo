@@ -1,0 +1,77 @@
+/*
+ * DBeaver - Universal Database Manager
+ * Copyright (C) 2010-2026 DBeaver Corp and others
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jkiss.dbeaver.ext.adbc.model;
+
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.model.sql.SQLConstants;
+import org.jkiss.utils.ArrayUtils;
+import org.jkiss.utils.CommonUtils;
+
+/** For Redshift and ClickHouse: a backslash in a string is an escape character. */
+public class AdbcBackslashDialect extends AdbcDialect {
+
+    private static final String[] EXECUTE_KEYWORDS = {"CALL"};
+    private static final String[] NON_TRANSACTION_KEYWORDS = ArrayUtils.concatArrays(
+        NON_TRANSACTIONAL_KEYWORDS, new String[]{SQLConstants.KEYWORD_EXPLAIN, "DESCRIBE", "DESC"});
+
+    private final String name;
+
+    AdbcBackslashDialect(@NotNull String name) {
+        this.name = name;
+    }
+
+    @NotNull
+    @Override
+    public String getDialectName() {
+        return name;
+    }
+
+    @NotNull
+    @Override
+    public String escapeString(@NotNull String string) {
+        return string.replace("\\", "\\\\").replace("'", "''");
+    }
+
+    @NotNull
+    @Override
+    public String unEscapeString(@Nullable String string) {
+        return CommonUtils.notEmpty(string).replace("''", "'").replaceAll("\\\\(.)", "$1");
+    }
+
+    @Override
+    public boolean isEscapeBackslash() {
+        return true;
+    }
+
+    @Override
+    public char getStringEscapeCharacter() {
+        return '\\';
+    }
+
+    @NotNull
+    @Override
+    public String[] getExecuteKeywords() {
+        return EXECUTE_KEYWORDS;
+    }
+
+    @NotNull
+    @Override
+    public String[] getNonTransactionKeywords() {
+        return NON_TRANSACTION_KEYWORDS;
+    }
+}

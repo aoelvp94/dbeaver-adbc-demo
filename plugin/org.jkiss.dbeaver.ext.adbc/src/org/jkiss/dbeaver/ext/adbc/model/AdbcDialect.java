@@ -21,6 +21,8 @@ import org.jkiss.dbeaver.model.DBPDataKind;
 import org.jkiss.dbeaver.model.impl.sql.BasicSQLDialect;
 import org.jkiss.dbeaver.model.struct.DBSTypedObject;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.regex.Pattern;
 
 public class AdbcDialect extends BasicSQLDialect {
@@ -40,12 +42,20 @@ public class AdbcDialect extends BasicSQLDialect {
         return true;
     }
 
+    /** True if the database reads a long number as a double, which loses digits, but a string as the type of the column. */
+    protected boolean isLongNumberQuoted() {
+        return false;
+    }
+
     /** Dates, times and other values that are not numbers or booleans need quotes in a filter. */
     @NotNull
     @Override
     public String escapeScriptValue(DBSTypedObject attribute, @NotNull Object value, @NotNull String strValue) {
         if ("money".equals(attribute.getTypeName())) {
             return getQuotedString(strValue); // PostgreSQL does not compare it with a number
+        }
+        if (isLongNumberQuoted() && (value instanceof BigDecimal || value instanceof BigInteger)) {
+            return getQuotedString(strValue);
         }
         if (value instanceof Boolean || value instanceof Number && !strValue.contains("N") && !strValue.contains("Inf")
             || attribute.getDataKind() == DBPDataKind.BINARY || isQuotedString(strValue)) {

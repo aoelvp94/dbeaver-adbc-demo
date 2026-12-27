@@ -12,9 +12,10 @@ import java.util.*;
 import static local.bench.Concurrency.*;
 
 /**
- * Usage: TableData duckdb|sqlite dataDir nativeDir, or TableData postgres|mysql driverLibrary uri. Reads every table and view
+ * Usage: TableData duckdb|sqlite dataDir nativeDir, or TableData postgres|mysql|server driverLibrary
+ * uri [schema [setup.sql]]. The user name and password can be in DBUSER and DBPASS. Reads every table and view
  * the way the Data tab does: pages, counts, sorting, and a filter on each column by one of its own values. Creates no
- * objects in the database. Exits with status 1 if any check fails.
+ * objects in the database, other than those of setup.sql. Exits with status 1 if any check fails.
  */
 public class TableData {
 
@@ -23,14 +24,14 @@ public class TableData {
     /**
      * Values that do not work in a filter. Databases do not read intervals or infinite dates as Arrow prints them, TIMETZ
      * lost its offset and 24:00 is not a Java time. SQLite has no literal for infinity, and its driver cannot read a
-     * column that changes type after the first rows. PostgreSQL does not compare json and xml values,
+     * column that changes type after the first rows. Trino compares a CHAR with a string only if the length is the same. PostgreSQL does not compare json and xml values,
      * nor MySQL json ones. The MySQL driver cannot read a TIME below 0 or above 24 hours.
      */
     static final Set<String> KNOWN = Set.of("parity.iv", "t_interval.v", "t_date_infinity.v", "t_timestamp_infinity.v",
         "t_timetz.v", "t_time_24.v", "t_real_edges.v", "t_mixed_late", "types.iv", "types.j", "types.x",
-        "types_all.j", "time_long");
+        "types_all.j", "time_long", "types_all.c_trino", "types_all.iv", "types_all.im");
     /** MySQL databases of the server itself. */
-    static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema");
+    static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema", "system");
     static int tables, filters;
 
     record Page(List<DBCAttributeMetaData> columns, List<Object[]> rows, String sql) {
@@ -38,16 +39,24 @@ public class TableData {
 
     public static void main(String[] args) throws Exception {
         AdbcDataSource ds;
-        if (args[0].equals("postgres") || args[0].equals("mysql")) {
+        if (Set.of("postgres", "mysql", "server").contains(args[0])) {
             ds = DBeaverHarness.open(DBeaverHarness.params(args[1], null, "uri"), args[2]);
         } else {
             Engines e = Engines.of(args[0], Path.of(args[1]), Path.of(args[2]));
             ds = DBeaverHarness.open(e.harnessParams(), e.dbPath(), true);
         }
+        if (args.length > 4) { // for an embedded database that starts empty
+            try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+                for (String sql : java.nio.file.Files.readString(Path.of(args[4])).split(";\n")) {
+                    if (!sql.isBlank()) execute(session, sql).close();
+                }
+            }
+        }
         for (AdbcCatalog c : ds.getCatalogs(DBeaverHarness.MONITOR)) {
-            if (args[0].equals("mysql") && SYSTEM.contains(c.getName())) continue;
+            if (!args[0].equals("postgres") && SYSTEM.contains(c.getName())) continue;
             for (AdbcSchema s : c.getSchemas(DBeaverHarness.MONITOR)) {
                 if (s.getName().equals("information_schema") || s.getName().startsWith("pg_")) continue;
+                if (args.length > 3 && args[0].equals("server") && !s.getName().equals(args[3])) continue;
                 for (AdbcTable t : s.getTables(DBeaverHarness.MONITOR)) {
                     if (KNOWN.contains(t.getName())) continue;
                     try {
