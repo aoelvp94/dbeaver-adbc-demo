@@ -98,4 +98,10 @@ public class AdbcSchema implements DBSSchema {
     @Override
     public void cacheStructure(@NotNull DBRProgressMonitor monitor, int scope) {
     }
+
+    /** The navigator shows this for a schema without a name, as in MySQL and SQLite. */
+    @Override
+    public String toString() {
+        return name.isEmpty() ? "Tables" : name;
+    }
 }

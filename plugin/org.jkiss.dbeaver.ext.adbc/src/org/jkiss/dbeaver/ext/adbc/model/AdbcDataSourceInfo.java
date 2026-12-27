@@ -16,8 +16,11 @@
  */
 package org.jkiss.dbeaver.ext.adbc.model;
 
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.model.DBPTransactionIsolation;
 import org.jkiss.dbeaver.model.impl.AbstractDataSourceInfo;
+import org.jkiss.utils.CommonUtils;
 import org.osgi.framework.Version;
 
 import java.util.Collection;
@@ -25,9 +28,14 @@ import java.util.Collection;
 public class AdbcDataSourceInfo extends AbstractDataSourceInfo {
 
     private final String driverName;
+    private final String productName;
+    private final String productVersion;
 
-    public AdbcDataSourceInfo(String driverName) {
+    /** The product name and version are null if the driver does not know them. */
+    public AdbcDataSourceInfo(@NotNull String driverName, @Nullable String productName, @Nullable String productVersion) {
         this.driverName = driverName;
+        this.productName = productName;
+        this.productVersion = productVersion;
     }
 
     @Override
@@ -42,12 +50,12 @@ public class AdbcDataSourceInfo extends AbstractDataSourceInfo {
 
     @Override
     public String getDatabaseProductName() {
-        return "ADBC";
+        return CommonUtils.toString(productName, "ADBC");
     }
 
     @Override
     public String getDatabaseProductVersion() {
-        return "?";
+        return CommonUtils.toString(productVersion, "?");
     }
 
     @Override

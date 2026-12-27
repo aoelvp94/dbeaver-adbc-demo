@@ -18,6 +18,7 @@ package org.jkiss.dbeaver.ext.adbc.model;
 
 import org.apache.arrow.adbc.core.AdbcException;
 import org.apache.arrow.adbc.core.AdbcStatement.QueryResult;
+import org.apache.arrow.vector.types.pojo.Field;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
@@ -29,6 +30,7 @@ import org.jkiss.dbeaver.model.impl.AbstractStatement;
 import org.jkiss.dbeaver.model.qm.QMUtils;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 
+import java.util.List;
 import java.util.regex.Pattern;
 
 public class AdbcStatement extends AbstractStatement<AdbcSession> {
@@ -49,6 +51,9 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private volatile org.apache.arrow.adbc.core.AdbcStatement statement;
     private volatile boolean cancelled;
     private QueryResult queryResult;
+    private List<Field> fields;
+    // Read by the thread that starts other work on the connection
+    private volatile AdbcBatches batches;
     private boolean resultSetOpened;
     private long offset;
     private long limit;
@@ -72,13 +77,16 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     public boolean executeStatement() throws DBCException {
         try {
             return getSession().getDataSource().executeExclusively(this, adbc -> {
+                getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
                 statement = getSession().getDataSource().createNativeStatement();
                 statement.setSqlQuery(getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit) : query);
                 return null;
             }, adbc -> {
                 queryResult = statement.executeQuery();
+                fields = queryResult.getReader().getVectorSchemaRoot().getSchema().getFields();
+                batches = new AdbcBatches(queryResult.getReader());
                 if (getSession().getDataSource().isResultBuffered()
-                    && queryResult.getReader().getVectorSchemaRoot().getSchema().getFields().stream().anyMatch(PostgresTypes::isMoney)) {
+                    && fields.stream().anyMatch(PostgresTypes::isMoney)) {
                     moneyScale = getSession().getDataSource().readMoneyScale();
                 }
                 return true;
@@ -110,11 +118,11 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     @Nullable
     @Override
     public DBCResultSet openResultSet() throws DBCException {
-        if (queryResult == null) {
+        if (batches == null) {
             return null;
         }
         resultSetOpened = true;
-        return new AdbcResultSet(getSession(), this, queryResult.getReader(), offset, limit, moneyScale);
+        return new AdbcResultSet(getSession(), this, batches, fields, offset, limit, moneyScale);
     }
 
     @Override
@@ -157,6 +165,14 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         return cancelled || getSession().getProgressMonitor().isCanceled();
     }
 
+    /** Reads the rest of the result into memory, before other work on the connection makes the driver drop it. */
+    void saveResult() {
+        AdbcBatches current = batches;
+        if (current != null) {
+            current.save();
+        }
+    }
+
     void cancelNative() throws AdbcException {
         org.apache.arrow.adbc.core.AdbcStatement current = statement;
         if (current != null) {
@@ -168,8 +184,8 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     public void close() throws DBException {
         try {
             // An opened result set owns the Arrow stream and closes it itself
-            if (queryResult != null && !resultSetOpened) {
-                getSession().getDataSource().closeResult(this, queryResult);
+            if (batches != null && !resultSetOpened) {
+                getSession().getDataSource().closeResult(this, batches);
             }
             if (statement != null) {
                 statement.close();
@@ -178,6 +194,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
             log.debug("Error closing ADBC statement", e);
         } finally {
             queryResult = null;
+            batches = null;
             statement = null;
             super.close();
         }
