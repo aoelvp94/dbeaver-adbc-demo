@@ -1,0 +1,57 @@
+Java 25.0.5.1 (bundled with DBeaver 26.3.1), Apple M4, 2026-12-28. jdbc = JDBC typed getters, dbeaver/plugin = the plugin's result set. Times in ms.
+
+== DuckDB and SQLite, published drivers (local.bench.Interleaved)
+duckdb  narrow_1m jdbc     min=  28.4 p25=  30.0 med=  37.2
+duckdb  narrow_1m percell  min=  38.5 p25=  40.0 med=  52.1
+duckdb  narrow_1m colwise  min=  18.8 p25=  22.3 med=  29.7
+duckdb  narrow_1m dbeaver  min=  24.1 p25=  26.7 med=  33.1
+duckdb  wide_1m   jdbc     min=1290.1 p25=1307.0 med=1369.6
+duckdb  wide_1m   percell  min= 194.0 p25= 195.2 med= 206.4
+duckdb  wide_1m   colwise  min= 156.3 p25= 158.8 med= 169.2
+duckdb  wide_1m   dbeaver  min= 172.9 p25= 178.7 med= 194.4
+sqlite  narrow_1m jdbc     min= 205.2 p25= 212.4 med= 221.0
+sqlite  narrow_1m percell  min= 188.6 p25= 200.8 med= 204.5
+sqlite  narrow_1m colwise  min= 176.3 p25= 184.2 med= 191.7
+sqlite  narrow_1m dbeaver  min= 181.5 p25= 196.5 med= 199.9
+sqlite  wide_1m   jdbc     min=1471.3 p25=1556.9 med=1599.8
+sqlite  wide_1m   percell  min= 947.8 p25= 977.5 med=1078.5
+sqlite  wide_1m   colwise  min= 914.2 p25= 947.8 med= 981.5
+sqlite  wide_1m   dbeaver  min= 931.8 p25=1008.4 med=1066.0
+
+== SQLite, driver compiled with -O2 (local.bench.Interleaved)
+sqlite  wide_1m   jdbc     min=1270.7 p25=1387.9 med=1456.7
+sqlite  wide_1m   dbeaver  min= 532.0 p25= 608.9 med= 754.0
+sqlite  narrow_1m jdbc     min= 201.7 p25= 213.8 med= 225.0
+sqlite  narrow_1m dbeaver  min= 146.5 p25= 151.7 med= 179.2
+
+== SQLite wide_1m, Java 21 and 25 in turns (local.bench.Interleaved, 6 rounds each)
+java 21 jdbc    min=2973.6 p25=2983.4 med=3166.2
+java 21 dbeaver min=1096.8 p25=1114.5 med=1208.3
+java 25 jdbc    min=1603.0 p25=1608.0 med=1807.4
+java 25 dbeaver min= 986.1 p25=1088.9 med=1251.3
+java 21 jdbc    min=2261.7 p25=2563.5 med=3830.1
+java 21 dbeaver min=1201.8 p25=1244.5 med=1395.1
+java 25 jdbc    min=1394.6 p25=1466.1 med=1904.3
+java 25 dbeaver min= 807.4 p25= 975.8 med=1019.1
+
+== SQLite driver alone (Arrow batches, no Java values), two runs of 7 rounds, medians
+wide_1m   published 921 624   own -O0 666 666   own -O2 451 454
+narrow_1m published 176 164   own -O0 171 175   own -O2 129 129
+
+== PostgreSQL (local.bench.PostgresBench); pbO2 = driver compiled with -O2, pb25 = published driver
+pbO2 load { 5.55 8.31 9.55 }
+wide_1m   all jdbc    min=  914.4 p25=  943.4 med=  994.4
+wide_1m   all plugin  min=  687.0 p25=  696.8 med=  765.5
+wide_1m   all copy    min=  560.8 p25=  564.0 med=  593.9
+pb25 load { 6.39 8.21 9.47 }
+wide_1m   all jdbc    min=  928.5 p25=  949.3 med=  984.4
+wide_1m   all plugin  min= 1178.7 p25= 1180.1 med= 1214.0
+wide_1m   all copy    min=  787.2 p25=  807.7 med=  845.4
+pbO2 load { 5.61 7.84 9.29 }
+narrow_1m all jdbc    min=  270.7 p25=  272.2 med=  333.5
+narrow_1m all plugin  min=  188.3 p25=  198.9 med=  206.5
+narrow_1m all copy    min=  158.7 p25=  164.8 med=  170.1
+pb25 load { 5.70 7.75 9.23 }
+narrow_1m all jdbc    min=  265.0 p25=  304.8 med=  310.0
+narrow_1m all plugin  min=  270.9 p25=  276.3 med=  281.9
+narrow_1m all copy    min=  152.0 p25=  153.5 med=  157.1
