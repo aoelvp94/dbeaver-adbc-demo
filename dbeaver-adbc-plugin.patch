@@ -30,16 +30,27 @@ index 0000000..18914e2
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc.ui/plugin.xml
 new file mode 100644
-index 0000000..48510c1
+index 0000000..46e62d3
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/plugin.xml
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,20 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
 +
 +    <extension point="org.jkiss.dbeaver.dataSourceConfigurator">
 +        <configurator dataSource="adbc" class="org.jkiss.dbeaver.ext.adbc.ui.AdbcConnectionPage"/>
++    </extension>
++
++    <!-- The same page for DBeaver 26.0. Newer versions do not have this extension point and ignore it -->
++    <extension point="org.jkiss.dbeaver.dataSourceView">
++        <view
++            id="org.jkiss.dbeaver.ext.adbc.dataSourceWizardView"
++            dataSource="adbc"
++            targetID="org.jkiss.dbeaver.ext.ui.newConnectionWizard"
++            label="ADBC"
++            class="org.jkiss.dbeaver.ext.adbc.ui.AdbcConnectionPage"
++            icon="#database_icon_default"/>
 +    </extension>
 +
 +</plugin>
@@ -593,10 +604,10 @@ index 0000000..67cb860
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java
 new file mode 100644
-index 0000000..6d3399d
+index 0000000..c912143
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,88 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -616,19 +627,52 @@ index 0000000..6d3399d
 +package org.jkiss.dbeaver.ext.adbc;
 +
 +import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
 +import org.jkiss.dbeaver.ext.adbc.model.AdbcDataSource;
 +import org.jkiss.dbeaver.model.DBPDataSourceContainer;
-+import org.jkiss.dbeaver.model.DBPDataSourceURLProvider;
++import org.jkiss.dbeaver.model.DBPDataSourceProvider;
++import org.jkiss.dbeaver.model.app.DBPPlatform;
 +import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
 +import org.jkiss.dbeaver.model.connection.DBPDriver;
-+import org.jkiss.dbeaver.model.impl.AbstractDataSourceProvider;
++import org.jkiss.dbeaver.model.preferences.DBPPropertyDescriptor;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 +
-+public class AdbcDataSourceProvider extends AbstractDataSourceProvider<AdbcDataSource> implements DBPDataSourceURLProvider {
++/**
++ * Does not extend AbstractDataSourceProvider, which DBeaver 26.0 does not have, so that one build works in both.
++ */
++public class AdbcDataSourceProvider implements DBPDataSourceProvider<AdbcDataSource> {
 +
-+    public AdbcDataSourceProvider() {
-+        super(AdbcDataSource.class);
++    @Override
++    public void init(@NotNull DBPPlatform platform) {
++        // nothing to prepare
++    }
++
++    @NotNull
++    @Override
++    public Class<AdbcDataSource> getDataSourceClass() {
++        return AdbcDataSource.class;
++    }
++
++    @NotNull
++    @Override
++    public DBPPropertyDescriptor[] getConnectionProperties(
++        @NotNull DBRProgressMonitor monitor,
++        @NotNull DBPDriver driver,
++        @Nullable DBPDataSourceContainer dataSourceContainer,
++        @NotNull DBPConnectionConfiguration connectionInfo
++    ) {
++        return new DBPPropertyDescriptor[0];
++    }
++
++    /** The same method as DBeaver 26.0 declares it. */
++    @NotNull
++    public DBPPropertyDescriptor[] getConnectionProperties(
++        @NotNull DBRProgressMonitor monitor,
++        @NotNull DBPDriver driver,
++        @NotNull DBPConnectionConfiguration connectionInfo
++    ) {
++        return new DBPPropertyDescriptor[0];
 +    }
 +
 +    @Override

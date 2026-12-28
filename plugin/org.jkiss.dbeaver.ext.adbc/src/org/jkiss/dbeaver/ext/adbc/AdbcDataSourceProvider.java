@@ -17,19 +17,52 @@
 package org.jkiss.dbeaver.ext.adbc;
 
 import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.ext.adbc.model.AdbcDataSource;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
-import org.jkiss.dbeaver.model.DBPDataSourceURLProvider;
+import org.jkiss.dbeaver.model.DBPDataSourceProvider;
+import org.jkiss.dbeaver.model.app.DBPPlatform;
 import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
 import org.jkiss.dbeaver.model.connection.DBPDriver;
-import org.jkiss.dbeaver.model.impl.AbstractDataSourceProvider;
+import org.jkiss.dbeaver.model.preferences.DBPPropertyDescriptor;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 
-public class AdbcDataSourceProvider extends AbstractDataSourceProvider<AdbcDataSource> implements DBPDataSourceURLProvider {
+/**
+ * Does not extend AbstractDataSourceProvider, which DBeaver 26.0 does not have, so that one build works in both.
+ */
+public class AdbcDataSourceProvider implements DBPDataSourceProvider<AdbcDataSource> {
 
-    public AdbcDataSourceProvider() {
-        super(AdbcDataSource.class);
+    @Override
+    public void init(@NotNull DBPPlatform platform) {
+        // nothing to prepare
+    }
+
+    @NotNull
+    @Override
+    public Class<AdbcDataSource> getDataSourceClass() {
+        return AdbcDataSource.class;
+    }
+
+    @NotNull
+    @Override
+    public DBPPropertyDescriptor[] getConnectionProperties(
+        @NotNull DBRProgressMonitor monitor,
+        @NotNull DBPDriver driver,
+        @Nullable DBPDataSourceContainer dataSourceContainer,
+        @NotNull DBPConnectionConfiguration connectionInfo
+    ) {
+        return new DBPPropertyDescriptor[0];
+    }
+
+    /** The same method as DBeaver 26.0 declares it. */
+    @NotNull
+    public DBPPropertyDescriptor[] getConnectionProperties(
+        @NotNull DBRProgressMonitor monitor,
+        @NotNull DBPDriver driver,
+        @NotNull DBPConnectionConfiguration connectionInfo
+    ) {
+        return new DBPPropertyDescriptor[0];
     }
 
     @Override
