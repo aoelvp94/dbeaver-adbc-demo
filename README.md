@@ -51,7 +51,7 @@ for p in org.jkiss.dbeaver.ext.adbc org.jkiss.dbeaver.ext.adbc.ui; do
 done
 ```
 
-`install-plugin.sh` also works on a released DBeaver, without the CE product build. Tested with 26.0.0 on macOS arm64, on a copy of the app: the plugins built against the `devel` commit above run there with DuckDB, SQLite and DataFusion. The connection form and the Data tab also show there. Other releases, Windows and Linux are not tested. "Import Data" may show in 26.0.0, but it cannot write to ADBC connections.
+`install-plugin.sh` also works on a released DBeaver, without the CE product build. Tested with 26.0.0 and 26.3.1 on macOS arm64, on copies of the app: the plugins built against the `devel` commit above run there with DuckDB, SQLite and DataFusion. The connection form and the Data tab also work there. Other releases, Windows and Linux are not tested. "Import Data" may show in 26.0.0, but it cannot write to ADBC connections.
 
 ## Connect
 
