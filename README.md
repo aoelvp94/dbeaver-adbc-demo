@@ -14,6 +14,7 @@ Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at 
 - `bench/`: harness sources, `run_bench.sh`, `report.py`, results (`BENCH.md`, `bench.json`, `parity-*.json`).
 - `screenshots/`: SQL editor grid, navigator, and table editor taken from a local CE build under Xvfb, plus `table-editor-macos.png` from a native macOS build.
 - `scripts/fetch-plugin-libs.sh`: downloads the Arrow / ADBC Java jars into `lib/` (Maven Central).
+- `scripts/build-plugin.sh`, `scripts/check-release.py`: build the two plugin jars, and check them in a released DBeaver.
 
 ## Apply the patch and build
 
@@ -51,7 +52,19 @@ for p in org.jkiss.dbeaver.ext.adbc org.jkiss.dbeaver.ext.adbc.ui; do
 done
 ```
 
-`install-plugin.sh` also works on a released DBeaver, without the CE product build. Tested with 26.0.0 and 26.3.1 on macOS arm64, on copies of the app: the plugins built against the `devel` commit above run there with DuckDB, SQLite and DataFusion. The connection form and the Data tab also work there. Other releases, Windows and Linux are not tested. "Import Data" may show in 26.0.0, but it cannot write to ADBC connections.
+`install-plugin.sh` also works on a released DBeaver, without the CE product build. GitHub Actions checks 26.0.0 and 26.3.1 with DuckDB and SQLite on Linux (x86_64 and arm64), macOS (arm64) and Windows (x86_64), see [Automatic checks](#automatic-checks). The connection form and the Data tab were tried by hand on macOS only. Other releases are not tested. On Windows, run the script in Git Bash. "Import Data" may show in 26.0.0, but it cannot write to ADBC connections.
+
+## Automatic checks
+
+[`checks.yml`](.github/workflows/checks.yml) runs for every pull request and on `main`. It builds the two jars with `scripts/build-plugin.sh`, and `scripts/check-release.py` installs them in a released DBeaver. There it runs the harness in `bench/` with DBeaver's own code and Java (overlapping queries, isolated connections, the Data tab, and values compared with JDBC), then starts DBeaver and waits until it connects to DuckDB and SQLite.
+
+The databases that need a server are not part of these checks. To run them on your computer (JDK 21 for the first line, JDK 25 for the last):
+
+```bash
+scripts/build-plugin.sh /tmp/dbeaver-build dist
+bench/fetch-native.sh
+python3 scripts/check-release.py 26.3.1 dist/org.jkiss.dbeaver.ext.adbc.jar dist/org.jkiss.dbeaver.ext.adbc.ui.jar
+```
 
 ## Connect
 
