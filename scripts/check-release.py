@@ -279,8 +279,9 @@ def main():
     work = os.path.abspath(args.work)
     os.makedirs(work, exist_ok=True)
     app, eclipse, program = get_dbeaver(args.version, work)
+    bash = shutil.which("bash")  # by PATH: Windows would start the one in System32, which is for Linux distributions
     for jar in (args.plugin, args.ui_plugin):
-        subprocess.run(["bash", "scripts/install-plugin.sh", os.path.abspath(jar).replace("\\", "/"), app.replace("\\", "/")],
+        subprocess.run([bash, "scripts/install-plugin.sh", os.path.abspath(jar).replace("\\", "/"), app.replace("\\", "/")],
                        check=True, cwd=ROOT)
     passed = run_harness(eclipse, work)
     if not args.skip_app:
