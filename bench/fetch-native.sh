@@ -33,7 +33,7 @@ WHEEL_URL=$(curl -fsSL https://pypi.org/pypi/adbc-driver-sqlite/1.13.0/json \
 print(next(f['url'] for f in files if '$wheel_os' in f['filename'] and f['filename'].endswith('$wheel_arch.whl')))")
 echo "fetching adbc-driver-sqlite 1.13.0 wheel"
 curl -fsSL -o "$tmp/sqlite.whl" "$WHEEL_URL"
-unzip -qo "$tmp/sqlite.whl" -d "$tmp/wheel"
+python3 -m zipfile -e "$tmp/sqlite.whl" "$tmp/wheel"
 so=$(find "$tmp/wheel" -name 'libadbc_driver_sqlite*.so' | head -n1)
 cp -f "$so" native/libadbc_driver_sqlite.so
 ls -l "native/$duckdb" native/libadbc_driver_sqlite.so

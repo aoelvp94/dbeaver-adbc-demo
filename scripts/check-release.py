@@ -220,9 +220,9 @@ def run_app(eclipse, program, work, engine):
     for folder in (home, workspace):
         shutil.rmtree(folder, ignore_errors=True)
         os.makedirs(folder)
-    env = {**os.environ, "HOME": home, "XDG_DATA_HOME": os.path.join(home, "share"), "APPDATA": os.path.join(home, "AppData")}
+    env = {**os.environ, "HOME": home, "APPDATA": os.path.join(home, "AppData")}
     # The answers to the questions of the first start, in the place where each system looks for them
-    settings = {"macos": os.path.join(home, "Library", "DBeaverData"), "linux": os.path.join(home, "share", "DBeaverData"),
+    settings = {"macos": os.path.join(home, "Library", "DBeaverData"), "linux": os.path.join(home, ".local", "share", "DBeaverData"),
                 "windows": os.path.join(home, "AppData", "DBeaverData")}[SYSTEM]
     os.makedirs(os.path.join(settings, "settings"))
     with open(os.path.join(settings, "settings", "product-config.json"), "w") as f:
@@ -250,7 +250,8 @@ def run_app(eclipse, program, work, engine):
             if os.path.exists(log):
                 with open(log, encoding="utf-8", errors="replace") as f:
                     text = f.read()
-                connected = re.search(r"Connected to a datasource: id='adbc_" + engine, text) is not None
+                # DBeaver 26.0 and 26.3 word this differently
+                connected = re.search(r"Connected (\(|to a datasource: id=')adbc_" + engine, text) is not None
             if process.poll() is not None and not connected:
                 break
     finally:

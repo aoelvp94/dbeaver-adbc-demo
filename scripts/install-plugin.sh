@@ -7,8 +7,12 @@ PROD=${2:?DBeaver CE product directory}
 # macOS bundles keep the Eclipse product under Contents/Eclipse
 if [ -d "$PROD/Contents/Eclipse" ]; then PROD=$PROD/Contents/Eclipse; fi
 B=$PROD/configuration/org.eclipse.equinox.simpleconfigurator/bundles.info
-V=$(unzip -p "$J" META-INF/MANIFEST.MF | tr -d '\r' | awk -F': ' '/^Bundle-Version/{print $2}')
-N=$(unzip -p "$J" META-INF/MANIFEST.MF | tr -d '\r' | awk -F'[:;] *' '/^Bundle-SymbolicName/{print $2}')
+manifest() {
+  if command -v unzip >/dev/null; then unzip -p "$J" META-INF/MANIFEST.MF
+  else python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("META-INF/MANIFEST.MF").decode())' "$J"; fi # Git Bash
+}
+V=$(manifest | tr -d '\r' | awk -F': ' '/^Bundle-Version/{print $2}')
+N=$(manifest | tr -d '\r' | awk -F'[:;] *' '/^Bundle-SymbolicName/{print $2}')
 mkdir -p "$PROD/plugins"
 rm -f "$PROD/plugins/${N}_"*.jar
 # "sed -i" differs between GNU and BSD, so filter through a temporary file
