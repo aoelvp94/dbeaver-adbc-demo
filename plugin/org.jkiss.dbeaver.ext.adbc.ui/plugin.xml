@@ -6,4 +6,15 @@
         <configurator dataSource="adbc" class="org.jkiss.dbeaver.ext.adbc.ui.AdbcConnectionPage"/>
     </extension>
 
+    <!-- The same page for DBeaver 26.0. Newer versions do not have this extension point and ignore it -->
+    <extension point="org.jkiss.dbeaver.dataSourceView">
+        <view
+            id="org.jkiss.dbeaver.ext.adbc.dataSourceWizardView"
+            dataSource="adbc"
+            targetID="org.jkiss.dbeaver.ext.ui.newConnectionWizard"
+            label="ADBC"
+            class="org.jkiss.dbeaver.ext.adbc.ui.AdbcConnectionPage"
+            icon="#database_icon_default"/>
+    </extension>
+
 </plugin>
