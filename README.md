@@ -123,15 +123,14 @@ What the plugin does differently for this driver:
 
 ### Redshift
 
-**Not tested with a real Redshift yet.** The driver ran against a local PostgreSQL that stood in for one, which cannot check listing schemas and tables.
-
-Choose Redshift and use `redshift://<endpoint>:5439/<database>`, with the user and password in the form. The driver is [Columnar's](https://docs.adbc-drivers.org/drivers/redshift/). It is free to use but not open source. Its version was 1.11.0.
+Choose Redshift and use `redshift://<endpoint>:5439/<database>`, with the user and password in the form. The driver is [Columnar's](https://docs.adbc-drivers.org/drivers/redshift/). It is free to use but not open source. Tested with driver 1.11.0 on macOS arm64 and Redshift Serverless (4 RPU), signing in with a password.
 
 - The driver refuses other work on a connection while a result is open, so the plugin reads the rest of that result into memory first.
 - It receives all rows of a result before it closes it, so the plugin adds `LIMIT` to a query that has none.
 - Backslashes in filter values are escaped.
+- When the encrypted connection fails, the driver tries again without encryption. The plugin adds `sslmode=require` to the URI, so it fails instead, unless the URI already has an `sslmode`.
 
-`local.bench.Redshift <driver library> <uri>` checks this.
+`local.bench.Redshift <driver library> <uri>` checks this; `bench/redshift.sql` has tables for `local.bench.TableData server <driver library> <uri> adbc_types bench/redshift.sql`. A new Redshift Serverless may refuse connections for a few minutes after AWS shows it as available.
 
 ### ClickHouse, Trino, Spark and DataFusion
 
@@ -235,13 +234,14 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 
 - DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
 - The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
-- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.
+- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, Redshift `SUPER`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.
 - No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
 - Databricks views show as tables, because the driver does not tell them apart. "Driver properties" do not work together with a token, as the driver accepts no other options next to a URI.
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
 - The same goes for DataFusion queries.
 - Trino maps, rows and `TIME WITH TIME ZONE` show in the format of the driver's language, such as `map[a:1]`. If the Trino server goes down, a query may wait instead of failing.
+- Redshift `GEOMETRY` values show as raw bytes. The tree also lists Redshift's own databases, such as `sys:internal`.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The PostgreSQL driver returns types without an Arrow equivalent in the server's binary format. The plugin converts `uuid`, `inet`, `cidr`, `macaddr`, `xml`, `bit`, `timetz`, `money` and the built-in range and multirange types (`tstzrange` in UTC). The others, such as `point`, `tsvector`, `jsonpath`, `pg_lsn`, `regclass`, arrays of ranges and your own range types, still show as raw bytes. Casting to `text` in the query shows them correctly.
 - A MySQL `TIME` below 0 or from 24 hours on (such as `-01:30:00`) makes the whole query fail, because the driver cannot convert it. Casting to `char` in the query shows it. MySQL spatial values show as raw bytes.

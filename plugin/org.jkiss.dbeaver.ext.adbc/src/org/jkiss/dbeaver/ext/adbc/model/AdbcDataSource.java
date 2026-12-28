@@ -64,6 +64,7 @@ import java.util.regex.Pattern;
 public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 
     private static final Log log = Log.getLog(AdbcDataSource.class);
+    private static final Pattern REDSHIFT_URI = Pattern.compile("redshift://", Pattern.CASE_INSENSITIVE);
     private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
     private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
     private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
@@ -119,6 +120,16 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return value;
     }
 
+    /** The Redshift driver connects without encryption if the encrypted connection fails, unless the URI has an sslmode. */
+    @NotNull
+    static String requireEncryption(@NotNull String uri) {
+        int query = uri.indexOf('?');
+        if (query >= 0 && uri.substring(query).matches(".*[?&]sslmode=.*")) {
+            return uri;
+        }
+        return uri + (query < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "sslmode=require";
+    }
+
     @Override
     public void initialize(@NotNull DBRProgressMonitor monitor) throws DBException {
         DBPConnectionConfiguration connectionInfo = container.getActualConnectionConfiguration();
@@ -153,6 +164,9 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             }
             if (!password.isEmpty()) {
                 options.put("password", password);
+            }
+            if (REDSHIFT_URI.matcher(database).lookingAt()) {
+                database = requireEncryption(database);
             }
         }
         if (!database.isEmpty()) {

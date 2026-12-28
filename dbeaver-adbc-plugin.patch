@@ -3134,10 +3134,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..2370775
+index 0000000..859a87d
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,755 @@
+@@ -0,0 +1,769 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3204,6 +3204,7 @@ index 0000000..2370775
 +public class AdbcDataSource extends AbstractDataSource implements DBSInstance, DBCExecutionContext, DBSObjectContainer {
 +
 +    private static final Log log = Log.getLog(AdbcDataSource.class);
++    private static final Pattern REDSHIFT_URI = Pattern.compile("redshift://", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
 +    private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
 +    private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
@@ -3259,6 +3260,16 @@ index 0000000..2370775
 +        return value;
 +    }
 +
++    /** The Redshift driver connects without encryption if the encrypted connection fails, unless the URI has an sslmode. */
++    @NotNull
++    static String requireEncryption(@NotNull String uri) {
++        int query = uri.indexOf('?');
++        if (query >= 0 && uri.substring(query).matches(".*[?&]sslmode=.*")) {
++            return uri;
++        }
++        return uri + (query < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "sslmode=require";
++    }
++
 +    @Override
 +    public void initialize(@NotNull DBRProgressMonitor monitor) throws DBException {
 +        DBPConnectionConfiguration connectionInfo = container.getActualConnectionConfiguration();
@@ -3293,6 +3304,9 @@ index 0000000..2370775
 +            }
 +            if (!password.isEmpty()) {
 +                options.put("password", password);
++            }
++            if (REDSHIFT_URI.matcher(database).lookingAt()) {
++                database = requireEncryption(database);
 +            }
 +        }
 +        if (!database.isEmpty()) {
