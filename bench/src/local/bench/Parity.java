@@ -4,7 +4,9 @@ import org.jkiss.dbeaver.ext.adbc.model.*;
 import org.jkiss.dbeaver.model.exec.*;
 
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.*;
 import java.time.OffsetDateTime;
 import java.time.temporal.TemporalAccessor;
@@ -17,8 +19,13 @@ import java.util.*;
  */
 public class Parity {
 
+    private static String jdbcUrl;
+
     public static void main(String[] args) throws Exception {
         Engines e = Engines.of(args[0], Path.of(args[1]), Path.of(args[2]));
+        // Two DuckDB libraries cannot have the same file open on Windows, so JDBC reads a copy
+        Path copy = Files.copy(Path.of(e.dbPath()), Path.of(args[1], "parity-jdbc." + e.name()), StandardCopyOption.REPLACE_EXISTING);
+        jdbcUrl = "jdbc:" + e.name() + ":" + copy;
         AdbcDataSource ds = DBeaverHarness.open(e.harnessParams(), e.dbPath());
         StringBuilder out = new StringBuilder();
         out.append("{\"engine\":\"").append(e.name()).append("\",\"navigator\":").append(navigator(ds)).append(",\"tables\":[");
@@ -46,6 +53,7 @@ public class Parity {
         }
         out.append("]}");
         ds.close();
+        Files.delete(copy);
         System.out.println(out);
     }
 
@@ -88,7 +96,7 @@ public class Parity {
         List<Object[]> jdbcRows = new ArrayList<>();
         List<String> jdbcTypes = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        try (Connection c = DriverManager.getConnection(e.jdbcUrl()); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(jdbcSql)) {
+        try (Connection c = DriverManager.getConnection(jdbcUrl); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(jdbcSql)) {
             ResultSetMetaData md = rs.getMetaData();
             JdbcFetch.Getter[] g = getters(md);
             for (int i = 1; i <= md.getColumnCount(); i++) {
