@@ -1,0 +1,74 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ hashFiles('scripts/build-plugin.sh', 'scripts/fetch-plugin-libs.sh') }}
+      - run: scripts/build-plugin.sh "$RUNNER_TEMP/build" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plugin
+          path: dist/*.jar
+          if-no-files-found: error
+
+  check:
+    name: DBeaver ${{ matrix.dbeaver }} on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        dbeaver: ["26.0.0", "26.3.1"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: plugin
+          path: dist
+      - run: bench/fetch-native.sh
+      - name: Install what DBeaver's window needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends xvfb libgtk-3-0t64
+      - name: Run the checks
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then display="xvfb-run -a"; else display=""; fi
+          $display python scripts/check-release.py ${{ matrix.dbeaver }} \
+            dist/org.jkiss.dbeaver.ext.adbc.jar dist/org.jkiss.dbeaver.ext.adbc.ui.jar --work "$RUNNER_TEMP/check"

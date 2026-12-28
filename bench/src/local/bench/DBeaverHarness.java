@@ -31,9 +31,18 @@ public final class DBeaverHarness {
             f.set(null, noop(QMExecutionHandler.class, Map.of()));
             // The plugin's value handlers, which plugin.xml registers for all types
             DBDRegistry registry = noop(DBDRegistry.class, Map.of("getValueHandlerProvider", new AdbcValueHandlerProvider()));
-            Field platform = DBWorkbench.class.getDeclaredField("platform");
-            platform.setAccessible(true);
-            platform.set(null, noop(DBPPlatform.class, Map.of("getValueHandlerRegistry", registry)));
+            DBPPlatform platform = noop(DBPPlatform.class, Map.of("getValueHandlerRegistry", registry));
+            Field field;
+            Object value;
+            try {
+                field = DBWorkbench.class.getDeclaredField("platform");
+                value = platform;
+            } catch (NoSuchFieldException e) { // DBeaver 26.0
+                field = DBWorkbench.class.getDeclaredField("applicationWorkbench");
+                value = noop(field.getType(), Map.of("getPlatform", platform));
+            }
+            field.setAccessible(true);
+            field.set(null, value);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
