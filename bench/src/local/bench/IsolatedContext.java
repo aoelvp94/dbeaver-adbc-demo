@@ -124,8 +124,15 @@ public class IsolatedContext {
         });
         IDataTransferConsumer<?, ?> consumer = proxy(IDataTransferConsumer.class,
             (method, args) -> DBeaverHarness.defaultValue(method.getReturnType()));
-        new DatabaseTransferProducer(container)
-            .transferData(DBeaverHarness.MONITOR, consumer, null, new DatabaseProducerSettings(), null, -1);
+        // DBeaver 26.0 has no last parameter
+        Method transfer = Arrays.stream(DatabaseTransferProducer.class.getMethods())
+            .filter(m -> m.getName().equals("transferData") && !m.isBridge()).findFirst().orElseThrow();
+        Object[] args = {DBeaverHarness.MONITOR, consumer, null, new DatabaseProducerSettings(), null, -1};
+        try {
+            transfer.invoke(new DatabaseTransferProducer(container), Arrays.copyOf(args, transfer.getParameterCount()));
+        } catch (InvocationTargetException ex) {
+            throw ex.getTargetException() instanceof Exception cause ? cause : ex;
+        }
         expect(expectedRows, rows[0]);
     }
 

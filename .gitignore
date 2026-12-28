@@ -11,6 +11,7 @@
 **/*.jar
 **/*.so
 **/*.dylib
+**/*.dll
 plugin/org.jkiss.dbeaver.ext.adbc/lib/*.jar
 bench/lib/
 bench/native/
@@ -26,3 +27,4 @@ bench/*.log
 /dbeaver-common/
 /datadam-api/
 /dbeaver-ce-local/
+/dist/
