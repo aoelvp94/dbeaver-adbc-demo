@@ -239,9 +239,9 @@ These tables use Java 21. With the Java 25 that DBeaver 26.3.1 ships, and the cu
 |---|---|---|
 | duckdb | 33 vs 37 (1.1x) | 194 vs 1370 (7.0x) |
 | sqlite | 200 vs 221 (1.1x) | 1066 vs 1600 (1.5x) |
-| postgresql | 282 vs 310 (1.1x) | 1214 vs 984 (0.8x) |
+| postgresql | 171 vs 328 (1.9x) | 881 vs 1183 (1.3x) |
 
-The published SQLite and PostgreSQL drivers for macOS arm64 are compiled without optimization. With drivers compiled with `-O2`, the plugin is 1.3x to 1.9x as fast as JDBC on both ([details](bench/BENCH.md#java-25-as-in-dbeaver-2631)).
+The published SQLite and PostgreSQL drivers for macOS arm64 are compiled without optimization. With drivers compiled with `-O2`, the plugin is 1.3x to 1.9x as fast as JDBC on SQLite and 2.3x to 2.4x on PostgreSQL ([details](bench/BENCH.md#java-25-as-in-dbeaver-2631)).
 
 Full table, caveats and raw data: [`bench/BENCH.md`](bench/BENCH.md#macos-arm64-apple-m4) and `bench/results/macos-arm64/`. Type parity on macOS matches the Linux results.
 
@@ -265,6 +265,7 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 
 ## Known gaps
 
+- On Linux, the ADBC library that the plugin bundles needs the `libstdc++` of GCC 13 or later (`GLIBCXX_3.4.31`), as in Ubuntu 24.04 or Debian 13. On Ubuntu 22.04 it does not load, so the plugin cannot connect.
 - DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
 - The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
 - Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, Redshift `SUPER`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.

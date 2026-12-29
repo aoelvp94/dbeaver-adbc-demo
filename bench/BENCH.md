@@ -79,7 +79,7 @@ What carries over from Linux:
 
 ## Java 25, as in DBeaver 26.3.1
 
-DBeaver 26.3.1 runs on Java 25; the tables above use Java 21. Measured on 2026-12-28 on the same Mac, with the Java that DBeaver ships and the current plugin (it converts columns in batches). Median in ms of 9 rounds for `wide_1m` (PostgreSQL: 7) and 15 for `narrow_1m`:
+DBeaver 26.3.1 runs on Java 25; the tables above use Java 21. Measured on 2026-12-28 on the same Mac, with the Java that DBeaver ships and the current plugin (it converts columns in batches). Median in ms of 9 rounds for `wide_1m` (PostgreSQL: 7) and 15 for `narrow_1m`. The PostgreSQL rows are from 2026-12-29, when the plugin [read all rows through `COPY`](#all-rows-through-copy); before, it was 0.8x and 1.1x:
 
 | database | shape | JDBC | plugin, published driver | speedup |
 |---|---|---|---|---|
@@ -87,13 +87,13 @@ DBeaver 26.3.1 runs on Java 25; the tables above use Java 21. Measured on 2026-1
 | DuckDB | narrow_1m | 37 | 33 | 1.1x |
 | SQLite | wide_1m | 1600 | 1066 | 1.5x |
 | SQLite | narrow_1m | 221 | 200 | 1.1x |
-| PostgreSQL | wide_1m | 984 | 1214 | 0.8x |
-| PostgreSQL | narrow_1m | 310 | 282 | 1.1x |
+| PostgreSQL | wide_1m | 1183 | 881 | 1.3x |
+| PostgreSQL | narrow_1m | 328 | 171 | 1.9x |
 
 Why the plugin is not always faster:
 
 - **SQLite, Java version.** JDBC is much faster on Java 25 than on Java 21, and the plugin stays about the same. With both versions in turns, JDBC took 3166 and 3830 ms on Java 21, and 1807 and 1904 ms on Java 25. The plugin took 1208 and 1395 ms, and 1251 and 1019 ms.
-- **SQLite and PostgreSQL, published drivers.** The ADBC code in the macOS arm64 SQLite wheel is compiled without optimization, like [the PostgreSQL one](#the-driver-in-the-wheel-is-not-optimized). SQLite itself, inside the same library, is optimized. A build of the driver without optimization is as slow as the published one; with `-O2` the driver alone needs about 30% less time.
+- **SQLite and PostgreSQL, published drivers.** This makes them slower than they could be. The ADBC code in the macOS arm64 SQLite wheel is compiled without optimization, like [the PostgreSQL one](#the-driver-in-the-wheel-is-not-optimized). SQLite itself, inside the same library, is optimized. A build of the driver without optimization is as slow as the published one; with `-O2` the driver alone needs about 30% less time.
 - **Few numeric columns.** There is little to gain: DuckDB's JDBC driver already reads in blocks, and 1M rows take under 40 ms either way.
 
 The same comparison with drivers compiled with `-O2` from the `apache-arrow-adbc-25` source. JDBC was measured again in the same runs:
@@ -102,12 +102,12 @@ The same comparison with drivers compiled with `-O2` from the `apache-arrow-adbc
 |---|---|---|---|---|
 | SQLite | wide_1m | 1457 | 754 | 1.9x |
 | SQLite | narrow_1m | 225 | 179 | 1.3x |
-| PostgreSQL | wide_1m | 994 | 766 | 1.3x |
-| PostgreSQL | narrow_1m | 334 | 207 | 1.6x |
+| PostgreSQL | wide_1m | 1035 | 444 | 2.3x |
+| PostgreSQL | narrow_1m | 466 | 197 | 2.4x |
 
 These times are for reading the data, without drawing DBeaver's results grid. In the DBeaver 26.3.1 window, reading `wide_100k` took 0.233 s with JDBC and 0.098 s with the plugin on DuckDB, and 0.151 s and 0.126 s on SQLite (second run of each, one measurement). Drawing 100,000 rows takes much longer than that with either.
 
-Raw output: `results/macos-arm64/java25.txt`.
+Raw output: `results/macos-arm64/java25.txt`, and `postgres-copy.txt` for PostgreSQL.
 
 ## Batch-wise column conversion
 
