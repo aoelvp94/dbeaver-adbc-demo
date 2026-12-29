@@ -231,7 +231,19 @@ Same benchmark on an Apple M4 (10 cores, 24 GB), warm median of 9 rounds, plugin
 | duckdb | 101 vs 65 ms (0.64x) | 685 vs 2306 ms (3.37x) | 32 vs 172 ms (5.38x) |
 | sqlite | 250 vs 411 ms (1.64x) | 1152 vs 3515 ms (3.05x) | 131 vs 294 ms (2.24x) |
 
-The machine had background load (1-minute load average 7.8–18.5 on 10 cores, from a Docker VM and other apps), so treat these as indicative. The pattern matches Linux: ADBC wins on wide, mixed-type results, and DuckDB `narrow_1m` was the one shape where JDBC was faster, until the batch-wise column conversion closed that gap. Full table, caveats and raw data: [`bench/BENCH.md`](bench/BENCH.md#macos-arm64-apple-m4) and `bench/results/macos-arm64/`. Type parity on macOS matches the Linux results.
+The machine had background load (1-minute load average 7.8–18.5 on 10 cores, from a Docker VM and other apps), so treat these as indicative. The pattern matches Linux: ADBC wins on wide, mixed-type results, and DuckDB `narrow_1m` was the one shape where JDBC was faster, until the batch-wise column conversion closed that gap.
+
+These tables use Java 21. With the Java 25 that DBeaver 26.3.1 ships, and the current plugin, the advantage on SQLite is smaller (1M rows, median in ms, plugin vs JDBC):
+
+| engine | narrow_1m | wide_1m |
+|---|---|---|
+| duckdb | 33 vs 37 (1.1x) | 194 vs 1370 (7.0x) |
+| sqlite | 200 vs 221 (1.1x) | 1066 vs 1600 (1.5x) |
+| postgresql | 282 vs 310 (1.1x) | 1214 vs 984 (0.8x) |
+
+The published SQLite and PostgreSQL drivers for macOS arm64 are compiled without optimization. With drivers compiled with `-O2`, the plugin is 1.3x to 1.9x as fast as JDBC on both ([details](bench/BENCH.md#java-25-as-in-dbeaver-2631)).
+
+Full table, caveats and raw data: [`bench/BENCH.md`](bench/BENCH.md#macos-arm64-apple-m4) and `bench/results/macos-arm64/`. Type parity on macOS matches the Linux results.
 
 ## Type parity
 
