@@ -14,7 +14,7 @@ Shapes (`SELECT * FROM <table>`):
 - `wide_100k`: the same 11 columns, 100k rows
 
 Modes:
-- (a) `jdbc`: row-by-row `ResultSet.next()` with typed getters chosen by JDBC type (getLong/getInt/getDouble/getBigDecimal/getString/getTimestamp/getDate/getBoolean), which is what DBeaver's JDBC value handlers do
+- (a) `jdbc`: row-by-row `ResultSet.next()` with typed getters chosen by JDBC type (getLong/getInt/getDouble/getBigDecimal/getString/getTimestamp/getDate/getBoolean). DBeaver's own handlers are close to this but not the same: for SQLite they call `getObject` and keep dates as text. On `wide_1m` with Java 25 both ways take the same time (1506 and 1503 ms)
 - (b) `adbc-arrow`: ADBC through JNI, only `ArrowReader.loadNextBatch()` (zero-copy C Data import), no per-cell work
 - (c) `adbc-rows`: (b) plus converting each cell to a Java object (`Object[]` per row) with the plugin's `ArrowValues` readers
 - (c') `adbc-dbeaver`: the real plugin code path: `AdbcDataSource` → `AdbcSession` → `AdbcStatement` → `AdbcResultSet.nextRow()` + `DBDValueHandler.fetchValueObject()`, which is what the results grid calls
@@ -38,6 +38,8 @@ Rows are streamed and not retained, so heap and RSS show streaming cost, not a g
 | wide_100k | 247 ms · RSS 441 MB | 78 ms · RSS 177 MB | 100 ms · RSS 299 MB | 102 ms · RSS 322 MB | 2.43x |
 
 ## Reading the numbers
+
+These tables were measured with Java 21. DBeaver 26.3.1 ships Java 25, where the advantage on SQLite is smaller: see [Java 25](#java-25-as-in-dbeaver-2631).
 
 - On wide, mixed-type results, the plugin path (c') beats JDBC by 3.3x to 3.7x on DuckDB and 2.3x to 2.4x on SQLite. At 1M wide rows that is 997 → 300 ms on DuckDB and 2178 → 943 ms on SQLite.
 - Raw Arrow (b) is 3x (narrow) to 12x (wide) faster than JDBC on DuckDB and keeps RSS at about 350 MB instead of 1.5 GB. This is the ceiling for anything that doesn't need Java objects per cell: data export, Arrow/Parquet transfer, aggregation panels.
@@ -74,6 +76,38 @@ What carries over from Linux:
 - Raw Arrow (b) is the most stable mode and is as fast as or faster than on Linux: 80 ms for DuckDB `wide_1m` (Linux 85 ms) and 9 ms for `wide_100k` (Linux 16 ms). It stays at about 160–260 MB RSS where JDBC uses 480–850 MB.
 - JDBC on 1M wide rows is much slower here (DuckDB 2306 vs 997 ms, SQLite 3515 vs 2178 ms), as are the per-cell ADBC modes. Both allocate a Java object per cell, so they are the modes most exposed to the background load and memory pressure; this run cannot separate that from platform differences.
 - RSS is not directly comparable across the two platforms (different allocators and measurement sources). Within this run, ADBC Arrow batches use 2x–4x less peak memory than JDBC on every shape.
+
+## Java 25, as in DBeaver 26.3.1
+
+DBeaver 26.3.1 runs on Java 25; the tables above use Java 21. Measured on 2026-12-28 on the same Mac, with the Java that DBeaver ships and the current plugin (it converts columns in batches). Median in ms of 9 rounds for `wide_1m` (PostgreSQL: 7) and 15 for `narrow_1m`. The PostgreSQL rows are from 2026-12-29, when the plugin [read all rows through `COPY`](#all-rows-through-copy); before, it was 0.8x and 1.1x:
+
+| database | shape | JDBC | plugin, published driver | speedup |
+|---|---|---|---|---|
+| DuckDB | wide_1m | 1370 | 194 | 7.0x |
+| DuckDB | narrow_1m | 37 | 33 | 1.1x |
+| SQLite | wide_1m | 1600 | 1066 | 1.5x |
+| SQLite | narrow_1m | 221 | 200 | 1.1x |
+| PostgreSQL | wide_1m | 1183 | 881 | 1.3x |
+| PostgreSQL | narrow_1m | 328 | 171 | 1.9x |
+
+Why the plugin is not always faster:
+
+- **SQLite, Java version.** JDBC is much faster on Java 25 than on Java 21, and the plugin stays about the same. With both versions in turns, JDBC took 3166 and 3830 ms on Java 21, and 1807 and 1904 ms on Java 25. The plugin took 1208 and 1395 ms, and 1251 and 1019 ms.
+- **SQLite and PostgreSQL, published drivers.** This makes them slower than they could be. The ADBC code in the macOS arm64 SQLite wheel is compiled without optimization, like [the PostgreSQL one](#the-driver-in-the-wheel-is-not-optimized). SQLite itself, inside the same library, is optimized. A build of the driver without optimization is as slow as the published one; with `-O2` the driver alone needs about 30% less time.
+- **Few numeric columns.** There is little to gain: DuckDB's JDBC driver already reads in blocks, and 1M rows take under 40 ms either way.
+
+The same comparison with drivers compiled with `-O2` from the `apache-arrow-adbc-25` source. JDBC was measured again in the same runs:
+
+| database | shape | JDBC | plugin, `-O2` driver | speedup |
+|---|---|---|---|---|
+| SQLite | wide_1m | 1457 | 754 | 1.9x |
+| SQLite | narrow_1m | 225 | 179 | 1.3x |
+| PostgreSQL | wide_1m | 1035 | 444 | 2.3x |
+| PostgreSQL | narrow_1m | 466 | 197 | 2.4x |
+
+These times are for reading the data, without drawing DBeaver's results grid. In the DBeaver 26.3.1 window, reading `wide_100k` took 0.233 s with JDBC and 0.098 s with the plugin on DuckDB, and 0.151 s and 0.126 s on SQLite (second run of each, one measurement). Drawing 100,000 rows takes much longer than that with either.
+
+Raw output: `results/macos-arm64/java25.txt`, and `postgres-copy.txt` for PostgreSQL.
 
 ## Batch-wise column conversion
 
