@@ -79,7 +79,7 @@ What carries over from Linux:
 
 ## Java 25, as in DBeaver 26.3.1
 
-DBeaver 26.3.1 runs on Java 25; the tables above use Java 21. Measured on 2026-12-28 on the same Mac, with the Java that DBeaver ships and the current plugin (it converts columns in batches). Median in ms of 9 rounds for `wide_1m` (PostgreSQL: 7) and 15 for `narrow_1m`:
+DBeaver 26.3.1 runs on Java 25; the tables above use Java 21. Measured on 2026-12-28 on the same Mac, with the Java that DBeaver ships and the current plugin (it converts columns in batches). Median in ms of 9 rounds for `wide_1m` (PostgreSQL: 7) and 15 for `narrow_1m`. The PostgreSQL rows are from 2026-12-29, when the plugin [read all rows through `COPY`](#all-rows-through-copy); before, it was 0.8x and 1.1x:
 
 | database | shape | JDBC | plugin, published driver | speedup |
 |---|---|---|---|---|
@@ -87,13 +87,13 @@ DBeaver 26.3.1 runs on Java 25; the tables above use Java 21. Measured on 2026-1
 | DuckDB | narrow_1m | 37 | 33 | 1.1x |
 | SQLite | wide_1m | 1600 | 1066 | 1.5x |
 | SQLite | narrow_1m | 221 | 200 | 1.1x |
-| PostgreSQL | wide_1m | 984 | 1214 | 0.8x |
-| PostgreSQL | narrow_1m | 310 | 282 | 1.1x |
+| PostgreSQL | wide_1m | 1183 | 881 | 1.3x |
+| PostgreSQL | narrow_1m | 328 | 171 | 1.9x |
 
 Why the plugin is not always faster:
 
 - **SQLite, Java version.** JDBC is much faster on Java 25 than on Java 21, and the plugin stays about the same. With both versions in turns, JDBC took 3166 and 3830 ms on Java 21, and 1807 and 1904 ms on Java 25. The plugin took 1208 and 1395 ms, and 1251 and 1019 ms.
-- **SQLite and PostgreSQL, published drivers.** The ADBC code in the macOS arm64 SQLite wheel is compiled without optimization, like [the PostgreSQL one](#the-driver-in-the-wheel-is-not-optimized). SQLite itself, inside the same library, is optimized. A build of the driver without optimization is as slow as the published one; with `-O2` the driver alone needs about 30% less time.
+- **SQLite and PostgreSQL, published drivers.** This makes them slower than they could be. The ADBC code in the macOS arm64 SQLite wheel is compiled without optimization, like [the PostgreSQL one](#the-driver-in-the-wheel-is-not-optimized). SQLite itself, inside the same library, is optimized. A build of the driver without optimization is as slow as the published one; with `-O2` the driver alone needs about 30% less time.
 - **Few numeric columns.** There is little to gain: DuckDB's JDBC driver already reads in blocks, and 1M rows take under 40 ms either way.
 
 The same comparison with drivers compiled with `-O2` from the `apache-arrow-adbc-25` source. JDBC was measured again in the same runs:
@@ -102,12 +102,12 @@ The same comparison with drivers compiled with `-O2` from the `apache-arrow-adbc
 |---|---|---|---|---|
 | SQLite | wide_1m | 1457 | 754 | 1.9x |
 | SQLite | narrow_1m | 225 | 179 | 1.3x |
-| PostgreSQL | wide_1m | 994 | 766 | 1.3x |
-| PostgreSQL | narrow_1m | 334 | 207 | 1.6x |
+| PostgreSQL | wide_1m | 1035 | 444 | 2.3x |
+| PostgreSQL | narrow_1m | 466 | 197 | 2.4x |
 
 These times are for reading the data, without drawing DBeaver's results grid. In the DBeaver 26.3.1 window, reading `wide_100k` took 0.233 s with JDBC and 0.098 s with the plugin on DuckDB, and 0.151 s and 0.126 s on SQLite (second run of each, one measurement). Drawing 100,000 rows takes much longer than that with either.
 
-Raw output: `results/macos-arm64/java25.txt`.
+Raw output: `results/macos-arm64/java25.txt`, and `postgres-copy.txt` for PostgreSQL.
 
 ## Batch-wise column conversion
 
@@ -140,6 +140,8 @@ java -Xms2g -Xmx2g --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-ac
 ```
 
 ## PostgreSQL
+
+These numbers are from before the plugin used `COPY`; see [All rows through COPY](#all-rows-through-copy) for the current ones.
 
 Measured on 2026-12-25 on the same Mac as above, with a local PostgreSQL 15.17 server (default settings), `adbc-driver-postgresql` 1.13.0 and pgjdbc 42.7.14. The tables have the same columns as the DuckDB ones. `local.bench.PostgresBench` runs all modes in one JVM in a rotating order, like `Interleaved`. Rounds: 15 (`wide_1m`: 7) after 3 unmeasured warmup rounds.
 
@@ -208,6 +210,39 @@ Reading all rows through the plugin with the `-O3` driver, before and after, in 
 | wide_1m (6 runs each, 7 rounds) | 1001 | 881 | 146 to 220 | 1 to 4 |
 
 Each run is its own JVM, and the before and after runs alternate. The machine was busy and the runs vary: the medians for `wide_1m` were 938 to 1343 ms before and 791 to 1251 ms after. An earlier pair of `wide_1m` runs each way was too noisy to show a difference (966 and 1916 ms before, 1224 and 1022 ms after). DuckDB and SQLite did not change measurably.
+
+### All rows through COPY
+
+The plugin now reads a result with `COPY` if DBeaver asks for all rows, in blocks of about 1 MB. Measured on 2026-12-29 with the Java 25 of DBeaver 26.3.1. Reading 1M rows, median in ms (7 rounds for `wide_1m`, 15 for `narrow_1m`):
+
+| driver | shape | JDBC | plugin | speedup |
+|---|---|---|---|---|
+| published | wide_1m | 1183 | 881 | 1.3x |
+| published | narrow_1m | 328 | 171 | 1.9x |
+| own `-O2` | wide_1m | 1035 | 444 | 2.3x |
+| own `-O2` | narrow_1m | 466 | 197 | 2.4x |
+
+The plugin before and after, `wide_1m`, two runs each:
+
+| driver | | all rows | first row | peak memory (RSS) |
+|---|---|---|---|---|
+| published | before | 1342, 1155 ms | 1230, 1022 ms | 939, 932 MB |
+| published | after | 894, 964 ms | 5, 5 ms | 244, 266 MB |
+| own `-O2` | before | 717, 660 ms | 548, 545 ms | 1043, 1056 MB |
+| own `-O2` | after | 424, 435 ms | 4, 4 ms | 266, 267 MB |
+
+Over a network the speed of the connection decides. `wide_100k` through a relay with a round trip of 40 ms, published driver:
+
+| speed | | all rows | first row |
+|---|---|---|---|
+| 200 Mbit/s | JDBC | 877 ms | 800 ms |
+| 200 Mbit/s | plugin before | 768 ms | 747 ms |
+| 200 Mbit/s | plugin after | 766 ms | 180 ms |
+| 1000 Mbit/s | JDBC | 299 ms | 210 ms |
+| 1000 Mbit/s | plugin before | 273 ms | 254 ms |
+| 1000 Mbit/s | plugin after | 269 ms | 155 ms |
+
+JDBC reads the whole result before the first row here, which is its default outside a transaction. Raw output: `results/macos-arm64/postgres-copy.txt`.
 
 ## Reproduce
 

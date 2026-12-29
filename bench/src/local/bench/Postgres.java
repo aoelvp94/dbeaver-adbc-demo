@@ -15,6 +15,8 @@ import static local.bench.Concurrency.*;
 public class Postgres {
 
     static final String ROWS_QUERY = "SELECT i FROM generate_series(1, 300000) t(i)";
+    static final long LARGE = 3000000;
+    static final String LARGE_QUERY = "SELECT i, repeat('x', 200) FROM generate_series(1, " + LARGE + ") t(i) /* bench large */";
     static final String SMALL_QUERY = "SELECT i, 'row ' || i, now() FROM generate_series(1, 5000) t(i)";
 
     public static void main(String[] args) throws Exception {
@@ -53,6 +55,48 @@ public class Postgres {
                 chunks(s.ds(), 0, 8192, 8192);
             }
         });
+        check("result closed early", () -> {
+            try (Source s = open(lib, uri)) {
+                closeEarly(lib, uri, s.ds());
+            }
+        });
+        check("result closed early in a transaction", () -> {
+            try (Source s = open(lib, uri); DBCSession session = session(s.ds(), DBeaverHarness.MONITOR)) {
+                execute(session, "BEGIN").close();
+                execute(session, "CREATE TEMP TABLE bench_copy AS SELECT 7 AS i").close();
+                readSome(session, 10);
+                expectRows(session, "SELECT i FROM bench_copy", 0, 0, 1, 7);
+                execute(session, "COMMIT").close();
+                expectRows(session, "SELECT i FROM bench_copy -- comment", 0, 0, 1, 7);
+                expectRows(session, "/* a */ TABLE bench_copy ; \n", 0, 0, 1, 7);
+            }
+        });
+        check("query while a large result is open", () -> {
+            try (Source s = open(lib, uri); DBCSession session = session(s.ds(), DBeaverHarness.MONITOR)) {
+                DBCStatement st = execute(session, LARGE_QUERY);
+                try (DBCResultSet rs = st.openResultSet()) {
+                    long rows = 0, sum = 0;
+                    while (rs.nextRow()) {
+                        sum += ((Number) rs.getAttributeValue(0)).longValue();
+                        if (++rows == 1) expectRows(session, "SELECT 5", 0, 0, 1, 5);
+                    }
+                    if (rows != LARGE || sum != LARGE * (LARGE + 1) / 2) throw new IllegalStateException(rows + " rows, sum " + sum);
+                } finally {
+                    st.close();
+                }
+            }
+        });
+        check("error after the first rows", () -> {
+            try (Source s = open(lib, uri)) {
+                try {
+                    query(s.ds(), "SELECT 1 / (i - 900000), repeat('x', 200) FROM generate_series(1, 1000000) t(i)", 0);
+                    throw new IllegalStateException("no error");
+                } catch (DBCException ex) {
+                    System.out.println("  " + message(ex));
+                }
+                query(s.ds(), SMALL_QUERY, 5000);
+            }
+        });
         check("types look as in PostgreSQL", () -> {
             try (Source s = open(lib, uri)) {
                 types(s.ds());
@@ -71,6 +115,37 @@ public class Postgres {
         });
         check("cancel a running query", () -> limited(() -> cancel(lib, uri)));
         System.exit(failed ? 1 : 0);
+    }
+
+    /** The server must stop, and the next query must get its own rows. Closing at different points also covers a result that has just ended. */
+    static void closeEarly(String lib, String uri, AdbcDataSource ds) throws Exception {
+        try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+            for (int i = 0; i < 20; i++) {
+                readSome(session, i * 997);
+                expectRows(session, "SELECT " + i, 0, 0, 1, i);
+            }
+            for (int i = 0; i < 100; i++) {
+                DBCStatement st = execute(session, "SELECT i FROM generate_series(1, " + i * 200 + ") t(i)");
+                st.close();
+                expectRows(session, "SELECT " + i, 0, 0, 1, i);
+            }
+            readSome(session, 1);
+            try (Source other = open(lib, uri); DBCSession watch = session(other.ds(), DBeaverHarness.MONITOR)) {
+                expectRows(watch, "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%bench large%'"
+                    + " AND pid <> pg_backend_pid()", 0, 0, 1, 0);
+            }
+        }
+    }
+
+    static void readSome(DBCSession session, int rows) throws Exception {
+        DBCStatement st = execute(session, LARGE_QUERY);
+        try (DBCResultSet rs = st.openResultSet()) {
+            for (int i = 1; i <= rows; i++) {
+                if (!rs.nextRow() || ((Number) rs.getAttributeValue(0)).intValue() != i) throw new IllegalStateException("row " + i);
+            }
+        } finally {
+            st.close();
+        }
     }
 
     /** The plugin converts a batch 8192 rows at a time; no value may move or change at the edges, with NULLs only near them. */

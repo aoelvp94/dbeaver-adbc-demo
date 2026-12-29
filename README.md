@@ -95,7 +95,13 @@ Use the custom driver (`adbc_custom`) with the library from the [`adbc-driver-po
 
 The driver takes the user and password only in the URI, so for `postgresql://` addresses the plugin adds the ones from the form to it.
 
-The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore sets `adbc.postgresql.use_copy` to `false`. This also makes `SHOW` and `EXPLAIN` work, but the driver then reads the whole result into memory before the first row appears. When DBeaver asks for a page of rows (200 by default), the plugin therefore runs a plain query as `SELECT * FROM (...) q LIMIT n`. Exports, and queries that contain words like `INSERT`, `UPDATE` or `INTO` (even in a string or a name), still read everything first. `local.bench.Postgres <driver library> <uri>` checks this. With the driver from the macOS arm64 wheel (1.13.0), which was compiled without optimization, the plugin is not faster than JDBC: reading all rows is level on numeric columns and about 0.7x–0.8x the speed on mixed ones. With the same driver compiled with `-O3` it is 1.07x–1.33x as fast as JDBC ([numbers](bench/BENCH.md#postgresql)).
+The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore decides for each query:
+
+- **All rows** (exports, for example) come through `COPY`. The first rows arrive at once and the result does not have to fit in memory. If other work starts on the connection, the plugin first reads the rest of the open result into memory. If a result is closed early, it cancels the query. An error in a later row shows up after the rows before it.
+- **A page of rows** (200 by default) is a plain query, `SELECT * FROM (...) q LIMIT n`.
+- **Everything else** goes without `COPY`, and the driver reads the whole result into memory first: `SHOW`, `EXPLAIN`, queries in an open transaction (cancelling one would make the transaction fail), queries that contain words like `INSERT`, `UPDATE` or `INTO` (even in a string or a name), and other databases that use the PostgreSQL driver.
+
+`local.bench.Postgres <driver library> <uri>` checks this. On macOS arm64, reading 1M rows takes 0.5x to 0.75x the time of JDBC with the published driver (1.13.0), which was compiled without optimization, and less with an optimized one ([numbers](bench/BENCH.md#all-rows-through-copy)).
 
 ### MySQL
 
@@ -233,9 +239,9 @@ These tables use Java 21. With the Java 25 that DBeaver 26.3.1 ships, and the cu
 |---|---|---|
 | duckdb | 33 vs 37 (1.1x) | 194 vs 1370 (7.0x) |
 | sqlite | 200 vs 221 (1.1x) | 1066 vs 1600 (1.5x) |
-| postgresql | 282 vs 310 (1.1x) | 1214 vs 984 (0.8x) |
+| postgresql | 171 vs 328 (1.9x) | 881 vs 1183 (1.3x) |
 
-The published SQLite and PostgreSQL drivers for macOS arm64 are compiled without optimization. With drivers compiled with `-O2`, the plugin is 1.3x to 1.9x as fast as JDBC on both ([details](bench/BENCH.md#java-25-as-in-dbeaver-2631)).
+The published SQLite and PostgreSQL drivers for macOS arm64 are compiled without optimization. With drivers compiled with `-O2`, the plugin is 1.3x to 1.9x as fast as JDBC on SQLite and 2.3x to 2.4x on PostgreSQL ([details](bench/BENCH.md#java-25-as-in-dbeaver-2631)).
 
 Full table, caveats and raw data: [`bench/BENCH.md`](bench/BENCH.md#macos-arm64-apple-m4) and `bench/results/macos-arm64/`. Type parity on macOS matches the Linux results.
 
@@ -259,6 +265,7 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 
 ## Known gaps
 
+- On Linux, the ADBC library that the plugin bundles needs the `libstdc++` of GCC 13 or later (`GLIBCXX_3.4.31`), as in Ubuntu 24.04 or Debian 13. On Ubuntu 22.04 it does not load, so the plugin cannot connect.
 - DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
 - The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
 - Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, Redshift `SUPER`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.
