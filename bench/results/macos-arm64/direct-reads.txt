@@ -1,0 +1,50 @@
+# local.bench.Interleaved, 2 runs each, before and after direct reads of text, decimal, boolean, date and timestamp columns
+old duckdb  wide_1m   jdbc     min=1255.3 p25=1276.8 med=1297.7
+old duckdb  wide_1m   dbeaver  min= 169.5 p25= 172.7 med= 195.2
+old duckdb  narrow_1m jdbc     min=  28.9 p25=  29.4 med=  30.0
+old duckdb  narrow_1m dbeaver  min=  25.3 p25=  25.8 med=  26.2
+old duckdb  wide_100k jdbc     min= 130.2 p25= 132.6 med= 135.5
+old duckdb  wide_100k dbeaver  min=  19.0 p25=  19.4 med=  20.2
+new duckdb  wide_1m   jdbc     min=1304.7 p25=1330.1 med=1377.9
+new duckdb  wide_1m   dbeaver  min= 117.9 p25= 125.9 med= 131.9
+new duckdb  narrow_1m jdbc     min=  28.0 p25=  28.2 med=  28.5
+new duckdb  narrow_1m dbeaver  min=  24.8 p25=  25.1 med=  25.6
+new duckdb  wide_100k jdbc     min= 134.0 p25= 138.5 med= 141.1
+new duckdb  wide_100k dbeaver  min=  13.0 p25=  13.4 med=  15.7
+old duckdb  wide_1m   jdbc     min=1269.4 p25=1306.8 med=1408.8
+old duckdb  wide_1m   dbeaver  min= 172.9 p25= 175.3 med= 206.0
+old duckdb  narrow_1m jdbc     min=  28.0 p25=  28.5 med=  28.6
+old duckdb  narrow_1m dbeaver  min=  24.3 p25=  24.6 med=  24.9
+old duckdb  wide_100k jdbc     min= 130.2 p25= 131.6 med= 134.2
+old duckdb  wide_100k dbeaver  min=  18.5 p25=  18.7 med=  19.3
+new duckdb  wide_1m   jdbc     min=1424.2 p25=1507.8 med=1567.6
+new duckdb  wide_1m   dbeaver  min= 126.3 p25= 127.4 med= 173.7
+new duckdb  narrow_1m jdbc     min=  29.3 p25=  30.4 med=  31.0
+new duckdb  narrow_1m dbeaver  min=  26.0 p25=  26.9 med=  27.8
+new duckdb  wide_100k jdbc     min= 127.4 p25= 129.8 med= 134.2
+new duckdb  wide_100k dbeaver  min=  12.3 p25=  13.1 med=  13.7
+old sqlite  wide_100k jdbc     min= 120.1 p25= 124.9 med= 156.2
+old sqlite  wide_100k dbeaver  min=  71.9 p25=  76.1 med=  83.2
+new sqlite  wide_100k jdbc     min= 126.1 p25= 129.4 med= 137.7
+new sqlite  wide_100k dbeaver  min=  70.1 p25=  73.7 med=  79.9
+old sqlite  wide_100k jdbc     min= 122.2 p25= 125.6 med= 127.3
+old sqlite  wide_100k dbeaver  min=  73.2 p25=  76.3 med=  79.2
+new sqlite  wide_100k jdbc     min= 126.9 p25= 130.5 med= 147.6
+new sqlite  wide_100k dbeaver  min=  74.4 p25=  76.2 med=  84.8
+# local.bench.PostgresBench wide_100k, published driver
+old wide_100k all jdbc    min=   86.1 p25=   92.6 med=   93.8
+old wide_100k all plugin  min=   85.5 p25=   88.2 med=   92.0
+old wide_100k page jdbc   min=    0.5 p25=    0.5 med=    0.5
+old wide_100k page plugin min=    0.8 p25=    1.0 med=    1.0
+new wide_100k all jdbc    min=   91.9 p25=   95.5 med=  101.3
+new wide_100k all plugin  min=   86.1 p25=   94.3 med=   99.7
+new wide_100k page jdbc   min=    0.5 p25=    0.5 med=    0.6
+new wide_100k page plugin min=    0.8 p25=    1.0 med=    1.1
+old wide_100k all jdbc    min=   89.4 p25=   94.0 med=   94.4
+old wide_100k all plugin  min=   81.9 p25=   84.3 med=   88.5
+old wide_100k page jdbc   min=    0.5 p25=    0.5 med=    0.6
+old wide_100k page plugin min=    0.9 p25=    1.0 med=    1.0
+new wide_100k all jdbc    min=   88.4 p25=   92.1 med=   93.1
+new wide_100k all plugin  min=   76.0 p25=   78.3 med=   83.2
+new wide_100k page jdbc   min=    0.5 p25=    0.5 med=    0.5
+new wide_100k page plugin min=    0.8 p25=    0.8 med=    0.9

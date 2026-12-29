@@ -1360,10 +1360,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..75ec0e6
+index 0000000..046d42b
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,557 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1421,6 +1421,9 @@ index 0000000..75ec0e6
 + */
 +public final class ArrowValues {
 +
++    /** Longer batches of text are read value by value, to not hold a second copy of them. */
++    private static final int MAX_TEXT_BYTES = 16 << 20;
++
 +    private ArrowValues() {
 +    }
 +
@@ -1446,8 +1449,8 @@ index 0000000..75ec0e6
 +
 +    /**
 +     * Converts the first {@code rowCount} values of one batch column to Java objects in a single pass.
-+     * Fixed-width numeric columns are read straight from the data buffer after one bounds check for all
-+     * rows, which avoids Arrow's per-value bounds and null checks and the per-cell reader call.
++     * Numbers, texts, booleans, dates and timestamps are read straight from the data buffer after one bounds check
++     * for all rows, which avoids Arrow's per-value bounds and null checks and the per-cell reader call.
 +     * Every other type goes through {@link #reader(FieldVector)}.
 +     */
 +    public static Object[] readColumn(FieldVector vector, int rowCount) {
@@ -1466,7 +1469,8 @@ index 0000000..75ec0e6
 +     */
 +    public static Object[] readColumn(FieldVector vector, int firstRow, int rowCount, DictionaryProvider dictionaries) {
 +        Object[] out = new Object[rowCount];
-+        if (dictionary(vector.getField(), dictionaries) != null || !readFixedWidth(vector, firstRow, rowCount, out)) {
++        if (dictionary(vector.getField(), dictionaries) != null
++            || !(readFixedWidth(vector, firstRow, rowCount, out) || readOther(vector, firstRow, rowCount, out))) {
 +            ArrowColumnReader reader = reader(vector, dictionaries);
 +            for (int i = 0; i < rowCount; i++) {
 +                out[i] = reader.read(firstRow + i);
@@ -1529,6 +1533,131 @@ index 0000000..75ec0e6
 +        } else {
 +            for (int row = 0; row < rowCount; row++) {
 +                out[row] = nullable && vector.isNull(firstRow + row) ? null : MemoryUtil.getByte(address + row);
++            }
++        }
++        return true;
++    }
++
++    /** As {@link #readFixedWidth}, for types whose Java object takes more than one read. False: use the per-cell reader. */
++    private static boolean readOther(FieldVector vector, int firstRow, int rowCount, Object[] out) {
++        if (firstRow < 0 || (long) firstRow + rowCount > vector.getValueCount()) {
++            return false;
++        }
++        if (vector instanceof VarCharVector v) {
++            return readTexts(v, firstRow, rowCount, out);
++        } else if (vector instanceof BitVector v) {
++            return readBooleans(v, firstRow, rowCount, out);
++        } else if (vector instanceof DecimalVector v) {
++            return readDecimals(v, firstRow, rowCount, out);
++        } else if (vector instanceof DateDayVector v) {
++            return readDates(v, firstRow, rowCount, out);
++        } else if (vector instanceof TimeStampVector v) {
++            return readTimestamps(v, firstRow, rowCount, out);
++        }
++        return false;
++    }
++
++    /** Copies the bytes of all rows at once instead of one array per value. */
++    private static boolean readTexts(VarCharVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowBuf offsets = vector.getOffsetBuffer();
++        if (rowCount == 0 || offsets.capacity() < ((long) firstRow + rowCount + 1) * 4) {
++            return false;
++        }
++        long address = offsets.memoryAddress() + 4L * firstRow;
++        int first = MemoryUtil.getInt(address);
++        int last = MemoryUtil.getInt(address + 4L * rowCount);
++        if (first < 0 || last < first || last > vector.getDataBuffer().capacity() || last - first > MAX_TEXT_BYTES) {
++            return false;
++        }
++        byte[] bytes = new byte[last - first];
++        vector.getDataBuffer().getBytes(first, bytes);
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        int start = first;
++        for (int row = 0; row < rowCount; row++) {
++            int end = MemoryUtil.getInt(address + 4L * row + 4);
++            if (!nullable || !vector.isNull(firstRow + row)) {
++                out[row] = new String(bytes, start - first, end - start, StandardCharsets.UTF_8);
++            }
++            start = end;
++        }
++        return true;
++    }
++
++    private static boolean readBooleans(BitVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowBuf data = vector.getDataBuffer();
++        if (data.capacity() * 8 < (long) firstRow + rowCount) {
++            return false;
++        }
++        long address = data.memoryAddress();
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        for (int row = 0; row < rowCount; row++) {
++            int index = firstRow + row;
++            if (!nullable || !vector.isNull(index)) {
++                out[row] = (MemoryUtil.getByte(address + (index >> 3)) >> (index & 7) & 1) != 0;
++            }
++        }
++        return true;
++    }
++
++    /** Most values fit in 64 bits, which needs no BigInteger. */
++    private static boolean readDecimals(DecimalVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowBuf data = vector.getDataBuffer();
++        if (((ArrowType.Decimal) vector.getField().getType()).getBitWidth() != 128
++            || data.capacity() < ((long) firstRow + rowCount) * 16) {
++            return false;
++        }
++        long address = data.memoryAddress() + 16L * firstRow;
++        int scale = vector.getScale();
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        for (int row = 0; row < rowCount; row++) {
++            if (!nullable || !vector.isNull(firstRow + row)) {
++                long low = MemoryUtil.getLong(address + 16L * row);
++                long high = MemoryUtil.getLong(address + 16L * row + 8);
++                out[row] = high == low >> 63 ? BigDecimal.valueOf(low, scale) : vector.getObject(firstRow + row);
++            }
++        }
++        return true;
++    }
++
++    private static boolean readDates(DateDayVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowBuf data = vector.getDataBuffer();
++        if (data.capacity() < ((long) firstRow + rowCount) * 4) {
++            return false;
++        }
++        long address = data.memoryAddress() + 4L * firstRow;
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        for (int row = 0; row < rowCount; row++) {
++            if (!nullable || !vector.isNull(firstRow + row)) {
++                out[row] = LocalDate.ofEpochDay(MemoryUtil.getInt(address + 4L * row));
++            }
++        }
++        return true;
++    }
++
++    /** Timestamps without a time zone or in UTC; other zones need their rules for each value. */
++    private static boolean readTimestamps(TimeStampVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowType.Timestamp type = (ArrowType.Timestamp) vector.getField().getType();
++        ArrowBuf data = vector.getDataBuffer();
++        boolean utc = type.getTimezone() != null;
++        if (data.capacity() < ((long) firstRow + rowCount) * 8
++            || utc && !ZoneOffset.UTC.equals(ZoneId.of(type.getTimezone()).normalized())) {
++            return false;
++        }
++        long perSecond = switch (type.getUnit()) {
++            case SECOND -> 1L;
++            case MILLISECOND -> 1_000L;
++            case MICROSECOND -> 1_000_000L;
++            case NANOSECOND -> 1_000_000_000L;
++        };
++        int nanos = (int) (1_000_000_000L / perSecond);
++        long address = data.memoryAddress() + 8L * firstRow;
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        for (int row = 0; row < rowCount; row++) {
++            if (!nullable || !vector.isNull(firstRow + row)) {
++                long value = MemoryUtil.getLong(address + 8L * row);
++                LocalDateTime time = LocalDateTime.ofEpochSecond(
++                    Math.floorDiv(value, perSecond), (int) Math.floorMod(value, perSecond) * nanos, ZoneOffset.UTC);
++                out[row] = utc ? OffsetDateTime.of(time, ZoneOffset.UTC) : time;
 +            }
 +        }
 +        return true;

@@ -139,6 +139,23 @@ java -Xms2g -Xmx2g --add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-ac
   -cp "out:$(cat cp-final.txt)" local.bench.Interleaved duckdb narrow_1m 15
 ```
 
+### Text, decimal, boolean, date and timestamp columns
+
+These types are now read straight from the Arrow data buffer too. The text of a batch is copied once instead of value by value, a decimal that fits in 64 bits needs no `BigInteger`, and a timestamp no `Instant`. Time zones other than UTC, and all other types, use the per-cell readers as before.
+
+`local.bench.Interleaved` on an Apple M4 with Java 25, two runs each, 25th percentile in ms. Raw output: `results/macos-arm64/direct-reads.txt`.
+
+| engine | shape | JDBC | before | after |
+|---|---|---|---|---|
+| duckdb | wide_1m | 1277–1508 | 173, 175 | 126, 127 |
+| duckdb | wide_100k | 130–139 | 19.4, 18.7 | 13.4, 13.1 |
+| duckdb | narrow_1m | 28–30 | 25.8, 24.6 | 25.1, 26.9 |
+| sqlite | wide_100k | 125–131 | 76.1, 76.3 | 73.7, 76.2 |
+
+- DuckDB reads wide results in about 27–30% less time. `narrow_1m` has only numbers, which were read this way already.
+- SQLite and PostgreSQL do not change beyond noise: most of the time is spent in the driver and the server.
+- The values are the same as those of the per-cell readers, compared on DuckDB, SQLite, PostgreSQL and MySQL, and the `Parity` reports are identical.
+
 ## PostgreSQL
 
 These numbers are from before the plugin used `COPY`; see [All rows through COPY](#all-rows-through-copy) for the current ones.
