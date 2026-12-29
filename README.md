@@ -95,7 +95,13 @@ Use the custom driver (`adbc_custom`) with the library from the [`adbc-driver-po
 
 The driver takes the user and password only in the URI, so for `postgresql://` addresses the plugin adds the ones from the form to it.
 
-The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore sets `adbc.postgresql.use_copy` to `false`. This also makes `SHOW` and `EXPLAIN` work, but the driver then reads the whole result into memory before the first row appears. When DBeaver asks for a page of rows (200 by default), the plugin therefore runs a plain query as `SELECT * FROM (...) q LIMIT n`. Exports, and queries that contain words like `INSERT`, `UPDATE` or `INTO` (even in a string or a name), still read everything first. `local.bench.Postgres <driver library> <uri>` checks this. With the driver from the macOS arm64 wheel (1.13.0), which was compiled without optimization, the plugin is not faster than JDBC: reading all rows is level on numeric columns and about 0.7x–0.8x the speed on mixed ones. With the same driver compiled with `-O3` it is 1.07x–1.33x as fast as JDBC ([numbers](bench/BENCH.md#postgresql)).
+The driver streams results with `COPY` by default, and PostgreSQL allows one `COPY` at a time per connection. The plugin shares one connection, so a second query broke the first result or put its own rows in it without an error. The plugin therefore decides for each query:
+
+- **All rows** (exports, for example) come through `COPY`. The first rows arrive at once and the result does not have to fit in memory. If other work starts on the connection, the plugin first reads the rest of the open result into memory. If a result is closed early, it cancels the query. An error in a later row shows up after the rows before it.
+- **A page of rows** (200 by default) is a plain query, `SELECT * FROM (...) q LIMIT n`.
+- **Everything else** goes without `COPY`, and the driver reads the whole result into memory first: `SHOW`, `EXPLAIN`, queries in an open transaction (cancelling one would make the transaction fail), queries that contain words like `INSERT`, `UPDATE` or `INTO` (even in a string or a name), and other databases that use the PostgreSQL driver.
+
+`local.bench.Postgres <driver library> <uri>` checks this. On macOS arm64, reading 1M rows takes 0.5x to 0.75x the time of JDBC with the published driver (1.13.0), which was compiled without optimization, and less with an optimized one ([numbers](bench/BENCH.md#all-rows-through-copy)).
 
 ### MySQL
 

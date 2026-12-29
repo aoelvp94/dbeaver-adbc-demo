@@ -62,6 +62,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private long offset;
     private long limit;
     private int moneyScale;
+    private boolean copy;
 
     AdbcStatement(@NotNull AdbcSession session, @NotNull String query) {
         super(session);
@@ -83,6 +84,13 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
             return getSession().getDataSource().executeExclusively(this, adbc -> {
                 getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
                 statement = getSession().getDataSource().createNativeStatement(queryId);
+                copy = limit <= 0 && getSession().getDataSource().isCopyAllowed() && isCopyable(query);
+                if (copy) {
+                    AdbcNativeConnection.useCopy(statement);
+                    // The line break ends a trailing comment
+                    statement.setSqlQuery(QUERY_END.matcher(query).replaceFirst("") + "\n");
+                    return null;
+                }
                 statement.setSqlQuery(
                     getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit)
                         : getSession().getDataSource().isLimitAppended() ? appendLimit(query, offset, limit) : query);
@@ -93,6 +101,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
                 batches = new AdbcBatches(queryResult.getReader());
                 if (getSession().getDataSource().isResultBuffered()
                     && fields.stream().anyMatch(PostgresTypes::isMoney)) {
+                    batches.save(); // reading the scale runs another query
                     moneyScale = getSession().getDataSource().readMoneyScale();
                 }
                 return true;
@@ -102,6 +111,17 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         } catch (Exception e) {
             throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
         }
+    }
+
+    /** True if PostgreSQL accepts the query in {@code COPY (...) TO STDOUT}. May be false for some that it accepts. */
+    private static boolean isCopyable(@NotNull String query) {
+        String body = QUERY_END.matcher(query).replaceFirst("");
+        return SELECT_START.matcher(body).matches() && !NOT_IN_SUBQUERY.matcher(body).find();
+    }
+
+    /** True if PostgreSQL sends the result while it is read. */
+    boolean isCopy() {
+        return copy;
     }
 
     /**

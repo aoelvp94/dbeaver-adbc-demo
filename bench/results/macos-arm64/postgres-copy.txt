@@ -1,0 +1,45 @@
+PostgreSQL results through COPY, 2026-12-29. PostgreSQL 15.17 on the same Mac (Apple M4), Java 25.0.5.1, ADBC driver 1.13.0. Times in ms.
+
+local.bench.PostgresBench with COPY in the plugin
+== published driver
+wide_1m   all jdbc    min=  992.0 p25= 1086.7 med= 1182.7
+wide_1m   all plugin  min=  829.0 p25=  843.1 med=  881.2
+wide_1m   all copy    min=  798.5 p25=  867.2 med=  906.3
+wide_1m   page jdbc   min=    0.9 p25=    1.0 med=    1.6
+wide_1m   page plugin min=    1.1 p25=    1.3 med=    1.3
+== published driver
+narrow_1m all jdbc    min=  274.3 p25=  283.8 med=  328.1
+narrow_1m all plugin  min=  154.3 p25=  167.2 med=  170.5
+narrow_1m all copy    min=  158.0 p25=  164.1 med=  198.5
+narrow_1m page jdbc   min=    0.3 p25=    0.3 med=    0.3
+narrow_1m page plugin min=    0.4 p25=    0.5 med=    0.6
+== -O2 driver
+wide_1m   all jdbc    min=  911.7 p25=  955.1 med= 1034.5
+wide_1m   all plugin  min=  419.7 p25=  433.7 med=  443.9
+wide_1m   all copy    min=  526.2 p25=  541.0 med=  558.5
+wide_1m   page jdbc   min=    0.5 p25=    0.6 med=    0.7
+wide_1m   page plugin min=    0.7 p25=    0.8 med=    0.8
+== -O2 driver
+narrow_1m all jdbc    min=  303.4 p25=  399.4 med=  465.9
+narrow_1m all plugin  min=  162.1 p25=  167.4 med=  197.1
+narrow_1m all copy    min=  165.8 p25=  194.9 med=  247.5
+narrow_1m page jdbc   min=    0.3 p25=    0.4 med=    0.5
+narrow_1m page plugin min=    0.5 p25=    0.7 med=    0.8
+
+Plugin before (today) and after (copy), one JVM per line, -Xmx512m, 5 rounds. W = published driver, O = driver compiled with -O2
+W today wide_1m all med 1342 min 1251 | first row med 1230 | rss 939 MB
+W copy wide_1m all med 894 min 805 | first row med 5 | rss 244 MB
+O today wide_1m all med 717 min 652 | first row med 548 | rss 1043 MB
+O copy wide_1m all med 424 min 424 | first row med 4 | rss 266 MB
+W today wide_1m all med 1155 min 1119 | first row med 1022 | rss 932 MB
+W copy wide_1m all med 964 min 785 | first row med 5 | rss 266 MB
+O today wide_1m all med 660 min 656 | first row med 545 | rss 1056 MB
+O copy wide_1m all med 435 min 420 | first row med 4 | rss 267 MB
+
+wide_100k through a relay with 40 ms round trip and limited speed, published driver, medians of 5 rounds
+200 Mbit/s jdbc all 877 | first row 800 | first 200 44
+200 Mbit/s today all 768 | first row 747 | first 200 45
+200 Mbit/s copy all 766 | first row 180 | first 200 46
+1000 Mbit/s jdbc all 299 | first row 210 | first 200 43
+1000 Mbit/s today all 273 | first row 254 | first 200 44
+1000 Mbit/s copy all 269 | first row 155 | first 200 44

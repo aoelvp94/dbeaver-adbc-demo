@@ -52,7 +52,8 @@ public final class AdbcNativeConnection implements AutoCloseable {
     /**
      * Statement option of the PostgreSQL driver. By default it streams results with COPY, but PostgreSQL allows one COPY
      * at a time per connection: a second query breaks the first result, or its rows end up in it without an error.
-     * COPY also rejects SHOW and EXPLAIN. Without it, the driver reads the whole result into memory first.
+     * COPY also rejects SHOW and EXPLAIN. Without it, the driver reads the whole result into memory first. Statements
+     * use COPY only after {@link #useCopy}.
      */
     private static final TypedKey<String> POSTGRESQL_USE_COPY = new TypedKey<>("adbc.postgresql.use_copy", String.class);
 
@@ -75,10 +76,18 @@ public final class AdbcNativeConnection implements AutoCloseable {
     private static final TypedKey<String> CLICKHOUSE_OTHER_TYPES =
         new TypedKey<>("clickhouse.setting.output_format_arrow_unsupported_types", String.class);
 
+    // The driver collects this much of a COPY before it returns the first rows. The default of 16 MB takes long on a network
+    private static final TypedKey<String> POSTGRESQL_BATCH_BYTES =
+        new TypedKey<>("adbc.postgresql.batch_size_hint_bytes", String.class);
+    private static final TypedKey<String> POSTGRESQL_TRANSACTION_STATUS =
+        new TypedKey<>("adbc.postgresql.transaction_status", String.class);
+
     private final BufferAllocator allocator;
     private final AdbcDatabase database;
     private final AdbcConnection connection;
     private final boolean postgresql;
+    // False for other databases that the PostgreSQL driver connects to. They may not support COPY to the client
+    private boolean copySupported;
     // The option of the MySQL or MariaDB driver, or null for other drivers
     private final TypedKey<String> zeroDates;
     private final boolean clickHouse;
@@ -123,6 +132,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
                     if (result.isSpark()) {
                         result.ping();
                     }
+                    result.copySupported = result.postgresql && result.isPostgreSQLServer();
                 }
             } catch (AdbcException | RuntimeException e) {
                 closeQuietly(result.connection);
@@ -145,7 +155,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
     }
 
     /**
-     * True if the driver reads whole results into memory, so that a row limit has to be part of the query.
+     * True if the driver reads whole results into memory unless it uses COPY, so that a row limit has to be part of the query.
      */
     public boolean isResultBuffered() {
         return postgresql;
@@ -184,7 +194,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
 
     /** True if an open result has to be read into memory before other work starts on the connection. */
     public boolean isSingleResult() {
-        return isMySQL() || isRedshift() || isTrino();
+        return postgresql || isMySQL() || isRedshift() || isTrino();
     }
 
     /** The name of the database product, or null if the driver does not know it. */
@@ -227,6 +237,18 @@ public final class AdbcNativeConnection implements AutoCloseable {
             throw e;
         } catch (Exception e) {
             throw AdbcException.io(e.getMessage()).withCause(e);
+        }
+    }
+
+    private boolean isPostgreSQLServer() {
+        try (AdbcStatement statement = createStatement()) {
+            statement.setSqlQuery("SELECT version() LIKE 'PostgreSQL %' AND version() NOT LIKE '%Redshift%'");
+            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
+                ArrowReader reader = result.getReader();
+                return reader.loadNextBatch() && Boolean.TRUE.equals(reader.getVectorSchemaRoot().getVector(0).getObject(0));
+            }
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -306,6 +328,27 @@ public final class AdbcNativeConnection implements AutoCloseable {
         } catch (Exception e) {
             throw new IOException(e);
         }
+    }
+
+    /**
+     * True if a query can stream its result with COPY. Not in an open transaction: closing such a result early cancels the
+     * query, which would make the transaction fail.
+     */
+    public boolean isCopyAllowed() {
+        try {
+            return copySupported && "idle".equals(connection.getOption(POSTGRESQL_TRANSACTION_STATUS));
+        } catch (AdbcException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Makes a PostgreSQL statement stream its result with COPY. The result must be read to its end or saved before other
+     * work starts on the connection.
+     */
+    public static void useCopy(AdbcStatement statement) throws AdbcException {
+        statement.setOption(POSTGRESQL_USE_COPY, "true");
+        statement.setOption(POSTGRESQL_BATCH_BYTES, "1048576");
     }
 
     public static String newId() {

@@ -277,6 +277,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return connection != null && connection.isResultBuffered();
     }
 
+    boolean isCopyAllowed() {
+        return connection != null && connection.isCopyAllowed();
+    }
+
     /** True if a row limit goes at the end of the query. */
     boolean isLimitAppended() {
         return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark());
@@ -384,7 +388,9 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         lockConnection(statement.getSession().getProgressMonitor());
         try {
             setStatements(statement, unfinishedStatement);
-            checkCancelled(statement);
+            if (statement.isCancelled()) {
+                throw new DBCException("Query cancelled");
+            }
             boolean hasRows = false;
             try {
                 hasRows = fetch.run(getAdbcConnection());
@@ -405,8 +411,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     /**
      * The MySQL, MariaDB and Trino drivers send one result at a time and drop the rest of it, without an error, when
-     * anything else runs on the connection. The Redshift driver refuses the other work. An interrupt during this stops the unfinished
-     * statement.
+     * anything else runs on the connection. The PostgreSQL driver does the same or mixes the rows if the result comes through
+     * COPY. The Redshift driver refuses the other work. An interrupt during this stops the unfinished statement.
      */
     private void saveUnfinishedResult() {
         AdbcStatement unfinished = unfinishedStatement;
@@ -418,7 +424,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     /**
      * Closes the result of a statement. DuckDB may compute all of an unread result before it closes it, so if the
      * statement is cancelled, this interrupts it first. The MySQL driver receives all remaining rows, so this always
-     * interrupts it if there are any. The Redshift driver receives them too and has no way to stop, so other work waits.
+     * interrupts it if there are any. The same goes for a PostgreSQL result that comes through COPY. The Redshift driver
+     * receives them too and has no way to stop, so other work waits.
      */
     void closeResult(@NotNull AdbcStatement statement, @NotNull AdbcBatches result) {
         boolean locked = false;
@@ -432,8 +439,14 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                 while (!locked && unfinishedStatement == statement) {
                     locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
                 }
-                if (locked && connection.isMySQL() && unfinishedStatement == statement && !statement.isCancelled() && hasMoreRows(result)) {
+                boolean copy = locked && statement.isCopy() && unfinishedStatement == statement;
+                if (locked && (connection.isMySQL() || copy) && unfinishedStatement == statement
+                    && !statement.isCancelled() && hasMoreRows(result)) {
                     interrupt(statement);
+                }
+                // The PostgreSQL driver leaves the rest of a COPY on the connection
+                while (copy) {
+                    copy = hasMoreRows(result);
                 }
             }
         } catch (InterruptedException e) {
