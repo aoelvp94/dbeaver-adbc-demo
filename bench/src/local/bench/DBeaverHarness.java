@@ -68,6 +68,10 @@ public final class DBeaverHarness {
             cfg.setUserName(System.getenv("DBUSER"));
             cfg.setUserPassword(System.getenv("DBPASS"));
         }
+        if (System.getenv("DBPROPERTY") != null) { // a driver property, as name=value
+            String[] property = System.getenv("DBPROPERTY").split("=", 2);
+            cfg.setProperty(property[0], property[1]);
+        }
         DBPDriver driver = (DBPDriver) Proxy.newProxyInstance(DBeaverHarness.class.getClassLoader(), new Class[]{DBPDriver.class},
             (p, m, a) -> switch (m.getName()) {
                 case "getDriverParameter" -> driverParams.get((String) a[0]);

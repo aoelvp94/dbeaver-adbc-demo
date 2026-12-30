@@ -183,6 +183,15 @@ public final class AdbcNativeConnection implements AutoCloseable {
         return "Amazon Redshift".equals(productName);
     }
 
+    /** True for GizmoSQL, through the Flight SQL driver. Other work in the session ends an open result with an error. */
+    public boolean isGizmoSQL() {
+        return "gizmosql".equals(productName);
+    }
+
+    public boolean isSnowflake() {
+        return "Snowflake".equals(productName);
+    }
+
     public boolean isSpark() {
         return "Apache Spark".equals(productName);
     }
@@ -194,7 +203,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
 
     /** True if an open result has to be read into memory before other work starts on the connection. */
     public boolean isSingleResult() {
-        return postgresql || isMySQL() || isRedshift() || isTrino();
+        return postgresql || isMySQL() || isRedshift() || isTrino() || isGizmoSQL();
     }
 
     /** The name of the database product, or null if the driver does not know it. */
@@ -208,17 +217,19 @@ public final class AdbcNativeConnection implements AutoCloseable {
     }
 
     /**
-     * Limits the rows of the queries that follow, on MySQL and MariaDB only: closing a result there reads all of its rows, and a
-     * query with two columns of the same name does not work as a subquery. A LIMIT in the query has priority.
+     * Limits the rows of the queries that follow, on MySQL, MariaDB and Snowflake only. Closing a result of the first two reads
+     * all of its rows, and a query with two columns of the same name does not work as a subquery. Snowflake computes the whole
+     * result before it returns the first row. A LIMIT in the query has priority on MySQL and MariaDB.
      *
      * @param limit 0 for no limit
      */
     public void limitRows(long limit) throws AdbcException {
-        if (!isMySQL() || limit == rowLimit) {
+        if (!isMySQL() && !isSnowflake() || limit == rowLimit) {
             return;
         }
         try (AdbcStatement statement = connection.createStatement()) {
-            statement.setSqlQuery("SET sql_select_limit = " + (limit > 0 ? limit : "DEFAULT"));
+            statement.setSqlQuery(isMySQL() ? "SET sql_select_limit = " + (limit > 0 ? limit : "DEFAULT")
+                : limit > 0 ? "ALTER SESSION SET ROWS_PER_RESULTSET = " + limit : "ALTER SESSION UNSET ROWS_PER_RESULTSET");
             statement.executeUpdate();
             rowLimit = limit;
         } catch (AdbcException e) {

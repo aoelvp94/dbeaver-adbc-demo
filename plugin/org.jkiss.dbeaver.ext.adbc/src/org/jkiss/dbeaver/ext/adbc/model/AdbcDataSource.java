@@ -67,6 +67,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private static final Pattern REDSHIFT_URI = Pattern.compile("redshift://", Pattern.CASE_INSENSITIVE);
     private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
     private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
+    private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
     private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
     // Other parameters than these have no option of the same name
     private static final Pattern DATABRICKS_PARTS = Pattern.compile(
@@ -146,7 +147,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         }
         Map<String, String> options = new LinkedHashMap<>();
         connectionInfo.getProperties().forEach((key, value) -> {
-            if (!key.startsWith(AdbcConstants.PARAM_PREFIX)) {
+            if (!AdbcConstants.PARAMS.contains(key)) {
                 options.put(key, value);
             }
         });
@@ -158,6 +159,11 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         } else if (DATABRICKS_URI.matcher(database).lookingAt()) {
             database = addDatabricksLogin(database, password, options);
             dialect = new AdbcDatabricksDialect("Databricks");
+        } else if (SNOWFLAKE_URI.matcher(database).lookingAt()) {
+            database = addSnowflakeLogin(database, user, password);
+            dialect = new AdbcBackslashDialect("Snowflake");
+            // With nanoseconds, the default, years before 1677 and after 2262 silently become other dates
+            options.putIfAbsent("adbc.snowflake.sql.client_option.max_timestamp_precision", "microseconds");
         } else {
             if (!user.isEmpty()) {
                 options.put("username", user);
@@ -222,6 +228,21 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     /**
+     * Next to a URI, the Snowflake driver ignores its options for the user and password. In the URI, the ones given here replace
+     * those that it may already have.
+     */
+    @NotNull
+    static String addSnowflakeLogin(@NotNull String uri, @NotNull String user, @NotNull String password) {
+        Matcher parts = SNOWFLAKE_URI.matcher(uri);
+        if (user.isEmpty() && password.isEmpty() || !parts.matches()) {
+            return uri;
+        }
+        String uriUser = user.isEmpty() ? CommonUtils.notEmpty(parts.group("user")) : encode(user);
+        String uriPassword = password.isEmpty() ? parts.group("password") : encode(password);
+        return "snowflake://" + uriUser + (uriPassword == null ? "" : ":" + uriPassword) + "@" + parts.group("rest");
+    }
+
+    /**
      * The password is an access token. The Databricks driver accepts no other options next to the URI, so the token goes
      * into it. Without a token, and without a login in the URI, the user signs in with the browser.
      *
@@ -283,7 +304,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     /** True if a row limit goes at the end of the query. */
     boolean isLimitAppended() {
-        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark());
+        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark()
+            || connection.isGizmoSQL());
     }
 
     boolean isTrino() {

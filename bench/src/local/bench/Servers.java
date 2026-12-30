@@ -11,7 +11,8 @@ import java.util.concurrent.TimeUnit;
 import static local.bench.Concurrency.*;
 
 /**
- * Checks for ClickHouse, DataFusion, Trino and Spark. Usage: Servers clickhouse|datafusion|trino|spark driverLibrary uri
+ * Checks for ClickHouse, DataFusion, Trino, Spark, Snowflake and Flight SQL (GizmoSQL). Usage:
+ * Servers clickhouse|datafusion|trino|spark|snowflake|gizmosql driverLibrary uri
  * (an empty URI for DataFusion). The user name and password can be in DBUSER and DBPASS. Creates nothing in the database.
  * Exits with status 1 if any check fails.
  */
@@ -28,6 +29,10 @@ public class Servers {
     static final Map<String, Database> DATABASES = Map.of(
         "clickhouse", new Database("ClickHouse", "(SELECT number + 1 AS i FROM numbers(%s))",
             "SELECT count() FROM numbers(3000000) a, numbers(300000) b WHERE (a.number * b.number) % 7 = 3", true),
+        "snowflake", new Database("Snowflake", "(SELECT ROW_NUMBER() OVER (ORDER BY 1) AS i FROM TABLE(GENERATOR(ROWCOUNT => %s)))",
+            "SELECT count(*) FROM (SELECT SEQ8() AS a FROM TABLE(GENERATOR(ROWCOUNT => 3000000))) x, (SELECT SEQ8() AS b FROM TABLE(GENERATOR(ROWCOUNT => 300000))) y WHERE MOD(x.a * y.b, 7) = 3", true),
+        "gizmosql", new Database("gizmosql", "(SELECT range AS i FROM range(1, %s + 1))",
+            "SELECT count(*) FROM range(3000000) a, range(300000) b WHERE (a.range * b.range) % 7 = 3", true),
         "datafusion", new Database("Apache DataFusion", "(SELECT value AS i FROM generate_series(1, %s))",
             "SELECT count(*) FROM generate_series(1, 3000000) a, generate_series(1, 300000) b WHERE (a.value * b.value) % 7 = 3", false),
         "trino", new Database("Trino", "(SELECT a.n * 1000 + b.n + 1 AS i FROM UNNEST(sequence(0, %s / 1000 - 1)) a(n) CROSS JOIN UNNEST(sequence(0, 999)) b(n))",

@@ -22,7 +22,7 @@ import org.jkiss.dbeaver.model.sql.SQLConstants;
 import org.jkiss.utils.ArrayUtils;
 import org.jkiss.utils.CommonUtils;
 
-/** For Redshift and ClickHouse: a backslash in a string is an escape character. */
+/** For Redshift, ClickHouse and Snowflake: a backslash in a string is an escape character. */
 public class AdbcBackslashDialect extends AdbcDialect {
 
     private static final String[] EXECUTE_KEYWORDS = {"CALL"};

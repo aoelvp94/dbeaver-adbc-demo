@@ -364,10 +364,10 @@ index 0000000..28ecac3
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
 new file mode 100644
-index 0000000..1951553
+index 0000000..a3b24be
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,200 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
@@ -519,6 +519,30 @@ index 0000000..1951553
 +                    <parameter name="adbc.database-option" value="uri"/>
 +                </driver>
 +                <driver
++                    id="adbc_snowflake"
++                    label="Snowflake (ADBC)"
++                    description="Snowflake through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="snowflake://organization-account/database?warehouse=COMPUTE_WH"
++                    customDriverLoader="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="snowflake"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                    <parameter name="adbc.login-hint" value="For a key pair, leave the password empty, add authenticator=SNOWFLAKE_JWT to the URI and set adbc.snowflake.sql.client_option.jwt_private_key to the key file in Driver properties."/>
++                </driver>
++                <driver
++                    id="adbc_flightsql"
++                    label="Flight SQL (ADBC)"
++                    description="Servers with Arrow Flight SQL, through the Apache Arrow ADBC driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="flightsql://host:31337"
++                    customDriverLoader="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="flightsql"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                    <parameter name="adbc.login-hint" value="The connection is encrypted. For a server without encryption, add ?transport=tcp to the URI."/>
++                </driver>
++                <driver
 +                    id="adbc_custom"
 +                    label="Custom ADBC driver"
 +                    description="Any ADBC driver library or driver manifest installed with dbc"
@@ -566,10 +590,10 @@ index 0000000..e708a86
 +</project>
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java
 new file mode 100644
-index 0000000..67cb860
+index 0000000..f1c6ea0
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcConstants.java
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,36 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -588,14 +612,18 @@ index 0000000..67cb860
 + */
 +package org.jkiss.dbeaver.ext.adbc;
 +
++import java.util.Set;
++
 +public final class AdbcConstants {
 +
-+    public static final String PARAM_PREFIX = "adbc.";
 +    public static final String PARAM_DRIVER = "adbc.driver";
 +    public static final String PARAM_ENTRYPOINT = "adbc.entrypoint";
 +    public static final String PARAM_DATABASE_OPTION = "adbc.database-option";
 +    /** What the connection form says about the user name and password. */
 +    public static final String PARAM_LOGIN_HINT = "adbc.login-hint";
++
++    /** The settings of the plugin itself. Everything else goes to the driver, whose options may also start with "adbc.". */
++    public static final Set<String> PARAMS = Set.of(PARAM_DRIVER, PARAM_ENTRYPOINT, PARAM_DATABASE_OPTION, PARAM_LOGIN_HINT);
 +
 +    public static final String DEFAULT_DATABASE_OPTION = "uri";
 +
@@ -698,10 +726,10 @@ index 0000000..c912143
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..5441fcb
+index 0000000..cfce87a
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,487 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -887,6 +915,15 @@ index 0000000..5441fcb
 +        return "Amazon Redshift".equals(productName);
 +    }
 +
++    /** True for GizmoSQL, through the Flight SQL driver. Other work in the session ends an open result with an error. */
++    public boolean isGizmoSQL() {
++        return "gizmosql".equals(productName);
++    }
++
++    public boolean isSnowflake() {
++        return "Snowflake".equals(productName);
++    }
++
 +    public boolean isSpark() {
 +        return "Apache Spark".equals(productName);
 +    }
@@ -898,7 +935,7 @@ index 0000000..5441fcb
 +
 +    /** True if an open result has to be read into memory before other work starts on the connection. */
 +    public boolean isSingleResult() {
-+        return postgresql || isMySQL() || isRedshift() || isTrino();
++        return postgresql || isMySQL() || isRedshift() || isTrino() || isGizmoSQL();
 +    }
 +
 +    /** The name of the database product, or null if the driver does not know it. */
@@ -912,17 +949,19 @@ index 0000000..5441fcb
 +    }
 +
 +    /**
-+     * Limits the rows of the queries that follow, on MySQL and MariaDB only: closing a result there reads all of its rows, and a
-+     * query with two columns of the same name does not work as a subquery. A LIMIT in the query has priority.
++     * Limits the rows of the queries that follow, on MySQL, MariaDB and Snowflake only. Closing a result of the first two reads
++     * all of its rows, and a query with two columns of the same name does not work as a subquery. Snowflake computes the whole
++     * result before it returns the first row. A LIMIT in the query has priority on MySQL and MariaDB.
 +     *
 +     * @param limit 0 for no limit
 +     */
 +    public void limitRows(long limit) throws AdbcException {
-+        if (!isMySQL() || limit == rowLimit) {
++        if (!isMySQL() && !isSnowflake() || limit == rowLimit) {
 +            return;
 +        }
 +        try (AdbcStatement statement = connection.createStatement()) {
-+            statement.setSqlQuery("SET sql_select_limit = " + (limit > 0 ? limit : "DEFAULT"));
++            statement.setSqlQuery(isMySQL() ? "SET sql_select_limit = " + (limit > 0 ? limit : "DEFAULT")
++                : limit > 0 ? "ALTER SESSION SET ROWS_PER_RESULTSET = " + limit : "ALTER SESSION UNSET ROWS_PER_RESULTSET");
 +            statement.executeUpdate();
 +            rowLimit = limit;
 +        } catch (AdbcException e) {
@@ -2646,7 +2685,7 @@ index 0000000..aab5de7
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBackslashDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBackslashDialect.java
 new file mode 100644
-index 0000000..de3215e
+index 0000000..5fbc9ca
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBackslashDialect.java
 @@ -0,0 +1,77 @@
@@ -2674,7 +2713,7 @@ index 0000000..de3215e
 +import org.jkiss.utils.ArrayUtils;
 +import org.jkiss.utils.CommonUtils;
 +
-+/** For Redshift and ClickHouse: a backslash in a string is an escape character. */
++/** For Redshift, ClickHouse and Snowflake: a backslash in a string is an escape character. */
 +public class AdbcBackslashDialect extends AdbcDialect {
 +
 +    private static final String[] EXECUTE_KEYWORDS = {"CALL"};
@@ -3350,10 +3389,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..74ab464
+index 0000000..3280d87
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,782 @@
+@@ -0,0 +1,804 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3423,6 +3462,7 @@ index 0000000..74ab464
 +    private static final Pattern REDSHIFT_URI = Pattern.compile("redshift://", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
 +    private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
++    private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
 +    private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
 +    // Other parameters than these have no option of the same name
 +    private static final Pattern DATABRICKS_PARTS = Pattern.compile(
@@ -3502,7 +3542,7 @@ index 0000000..74ab464
 +        }
 +        Map<String, String> options = new LinkedHashMap<>();
 +        connectionInfo.getProperties().forEach((key, value) -> {
-+            if (!key.startsWith(AdbcConstants.PARAM_PREFIX)) {
++            if (!AdbcConstants.PARAMS.contains(key)) {
 +                options.put(key, value);
 +            }
 +        });
@@ -3514,6 +3554,11 @@ index 0000000..74ab464
 +        } else if (DATABRICKS_URI.matcher(database).lookingAt()) {
 +            database = addDatabricksLogin(database, password, options);
 +            dialect = new AdbcDatabricksDialect("Databricks");
++        } else if (SNOWFLAKE_URI.matcher(database).lookingAt()) {
++            database = addSnowflakeLogin(database, user, password);
++            dialect = new AdbcBackslashDialect("Snowflake");
++            // With nanoseconds, the default, years before 1677 and after 2262 silently become other dates
++            options.putIfAbsent("adbc.snowflake.sql.client_option.max_timestamp_precision", "microseconds");
 +        } else {
 +            if (!user.isEmpty()) {
 +                options.put("username", user);
@@ -3578,6 +3623,21 @@ index 0000000..74ab464
 +    }
 +
 +    /**
++     * Next to a URI, the Snowflake driver ignores its options for the user and password. In the URI, the ones given here replace
++     * those that it may already have.
++     */
++    @NotNull
++    static String addSnowflakeLogin(@NotNull String uri, @NotNull String user, @NotNull String password) {
++        Matcher parts = SNOWFLAKE_URI.matcher(uri);
++        if (user.isEmpty() && password.isEmpty() || !parts.matches()) {
++            return uri;
++        }
++        String uriUser = user.isEmpty() ? CommonUtils.notEmpty(parts.group("user")) : encode(user);
++        String uriPassword = password.isEmpty() ? parts.group("password") : encode(password);
++        return "snowflake://" + uriUser + (uriPassword == null ? "" : ":" + uriPassword) + "@" + parts.group("rest");
++    }
++
++    /**
 +     * The password is an access token. The Databricks driver accepts no other options next to the URI, so the token goes
 +     * into it. Without a token, and without a login in the URI, the user signs in with the browser.
 +     *
@@ -3639,7 +3699,8 @@ index 0000000..74ab464
 +
 +    /** True if a row limit goes at the end of the query. */
 +    boolean isLimitAppended() {
-+        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark());
++        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark()
++            || connection.isGizmoSQL());
 +    }
 +
 +    boolean isTrino() {

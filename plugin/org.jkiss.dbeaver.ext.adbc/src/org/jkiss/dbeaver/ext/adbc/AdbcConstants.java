@@ -16,14 +16,18 @@
  */
 package org.jkiss.dbeaver.ext.adbc;
 
+import java.util.Set;
+
 public final class AdbcConstants {
 
-    public static final String PARAM_PREFIX = "adbc.";
     public static final String PARAM_DRIVER = "adbc.driver";
     public static final String PARAM_ENTRYPOINT = "adbc.entrypoint";
     public static final String PARAM_DATABASE_OPTION = "adbc.database-option";
     /** What the connection form says about the user name and password. */
     public static final String PARAM_LOGIN_HINT = "adbc.login-hint";
+
+    /** The settings of the plugin itself. Everything else goes to the driver, whose options may also start with "adbc.". */
+    public static final Set<String> PARAMS = Set.of(PARAM_DRIVER, PARAM_ENTRYPOINT, PARAM_DATABASE_OPTION, PARAM_LOGIN_HINT);
 
     public static final String DEFAULT_DATABASE_OPTION = "uri";
 
