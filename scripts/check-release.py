@@ -156,17 +156,23 @@ def parity_result(text):
             for t in json.loads(line)["tables"]}
 
 
-def run_harness(eclipse, work):
+def compile_harness(eclipse, work):
+    """Returns the start of a command that runs a harness class with DBeaver's own code and Java."""
     class_path = harness_class_path(eclipse, work)
     out = os.path.join(work, "out")
-    data = os.path.join(work, "data")
-    native = os.path.join(BENCH, "native")
     shutil.rmtree(out, ignore_errors=True)
     javac = os.path.join(os.environ["JAVA_HOME"], "bin", "javac" + EXE)
     subprocess.run([javac, "-nowarn", "-encoding", "UTF-8", "--release", "21", "-d", out, "-cp", os.pathsep.join(class_path)]
                    + sorted(glob.glob(os.path.join(BENCH, "src", "local", "bench", "*.java"))), check=True)
     java = dbeaver_java(eclipse) + ["-Dstdout.encoding=UTF-8", "-cp", os.pathsep.join([out] + class_path)]
     subprocess.run([java[0], "-version"], check=True)
+    return java
+
+
+def run_harness(eclipse, work):
+    java = compile_harness(eclipse, work)
+    data = os.path.join(work, "data")
+    native = os.path.join(BENCH, "native")
     env = {**os.environ, "TZ": "UTC"}
 
     def run(name, *args):
