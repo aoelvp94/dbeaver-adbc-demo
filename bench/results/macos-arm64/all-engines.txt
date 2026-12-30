@@ -1,0 +1,29 @@
+TypeSpeed <engine> ... 5 wide: wide_1m, ms: JDBC, driver alone, plugin (medians), then the minimum of each
+postgresql wide_1m                  1239      703      795    93 ns/row     1.6x   min 1114 668 780
+flightsql  wide_1m                   654      427      450    23 ns/row     1.5x   min 526 407 442
+clickhouse wide_1m                   563     1176      433  -744 ns/row     1.3x   min 543 1167 412
+clickhouse wide_1m, compressed       552     1192     1181   -11 ns/row     0.5x   min 547 1150 1178
+mysql      wide_1m                  1935     1591     1616    25 ns/row     1.2x   min 1782 1526 1585
+mariadb    wide_1m                  1678     1484     1605   121 ns/row     1.0x   min 1526 1470 1533
+trino      wide_1m                  2411     2411     2381   -30 ns/row     1.0x   min 2321 2294 2281
+spark      wide_1m                     -      726      860   134 ns/row        -   min - 679 801
+datafusion wide_1m                     -        3      124   121 ns/row        -   min - 3 107
+databricks wide_1m                  7615     9261     8518  -743 ns/row     0.9x   min 6332 8234 8336
+redshift   wide_200k                7073     7213     5638 -7877 ns/row     1.3x   min 6857 5296 5222
+
+Spark, Hive JDBC 2.3.10 inside the container, SELECT * FROM speed_wide LIMIT 300000, ms: 8327 8163 8024 8384 8359 8485
+
+ConvertSpeed, processor time per value: before, after, before, after
+bigint                            1.7 ns | 1.8 ns | 1.7 ns | 1.8 ns
+decimal 4 bytes                   3.8 ns | 2.0 ns | 3.9 ns | 2.0 ns
+decimal 8 bytes                   3.9 ns | 2.3 ns | 3.9 ns | 2.3 ns
+decimal 16 bytes                  2.2 ns | 2.3 ns | 2.2 ns | 2.3 ns
+text                              6.3 ns | 6.3 ns | 6.3 ns | 6.3 ns
+binary                            9.2 ns | 3.7 ns | 7.3 ns | 4.0 ns
+uuid                             12.5 ns | 6.0 ns | 11.5 ns | 6.2 ns
+date                              3.7 ns | 3.8 ns | 3.7 ns | 3.7 ns
+time                              9.2 ns | 3.4 ns | 6.5 ns | 3.4 ns
+timestamp                         8.7 ns | 9.2 ns | 9.0 ns | 8.9 ns
+timestamp UTC                     9.6 ns | 11.7 ns | 9.6 ns | 11.1 ns
+timestamp Buenos Aires           18.1 ns | 12.0 ns | 16.4 ns | 11.2 ns
+timestamp New York               21.7 ns | 11.6 ns | 19.1 ns | 11.0 ns

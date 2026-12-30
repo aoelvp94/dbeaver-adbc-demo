@@ -123,7 +123,9 @@ public final class ArrowValues {
 
     private static boolean readFixedWidth(FieldVector vector, int firstRow, int rowCount, Object[] out) {
         int width;
-        if (vector instanceof BigIntVector || vector instanceof Float8Vector) {
+        if (vector.getField().getType() instanceof ArrowType.Decimal) {
+            return false; // see ShortDecimals
+        } else if (vector instanceof BigIntVector || vector instanceof Float8Vector) {
             width = 8;
         } else if (vector instanceof IntVector || vector instanceof Float4Vector) {
             width = 4;
@@ -181,12 +183,19 @@ public final class ArrowValues {
             return readTexts(v, firstRow, rowCount, out);
         } else if (vector instanceof BitVector v) {
             return readBooleans(v, firstRow, rowCount, out);
-        } else if (vector instanceof DecimalVector v) {
-            return readDecimals(v, firstRow, rowCount, out);
+        } else if (vector.getField().getType() instanceof ArrowType.Decimal type && type.getBitWidth() <= 128) {
+            return readDecimals(vector, type, firstRow, rowCount, out);
         } else if (vector instanceof DateDayVector v) {
             return readDates(v, firstRow, rowCount, out);
         } else if (vector instanceof TimeStampVector v) {
             return readTimestamps(v, firstRow, rowCount, out);
+        } else if (vector instanceof TimeSecVector || vector instanceof TimeMilliVector
+            || vector instanceof TimeMicroVector || vector instanceof TimeNanoVector) {
+            return readTimes(vector, firstRow, rowCount, out);
+        } else if (vector instanceof VarBinaryVector v && !isMySQLBit(v.getField()) && PostgresTypes.textType(v.getField()) == null) {
+            return readBinaries(v, firstRow, rowCount, out);
+        } else if (vector instanceof FixedSizeBinaryVector v && isUuid(v.getField())) {
+            return readUuids(v, firstRow, rowCount, out);
         }
         return false;
     }
@@ -233,21 +242,93 @@ public final class ArrowValues {
         return true;
     }
 
-    /** Most values fit in 64 bits, which needs no BigInteger. */
-    private static boolean readDecimals(DecimalVector vector, int firstRow, int rowCount, Object[] out) {
+    private static boolean readBinaries(VarBinaryVector vector, int firstRow, int rowCount, Object[] out) {
+        ArrowBuf offsets = vector.getOffsetBuffer();
         ArrowBuf data = vector.getDataBuffer();
-        if (((ArrowType.Decimal) vector.getField().getType()).getBitWidth() != 128
-            || data.capacity() < ((long) firstRow + rowCount) * 16) {
+        if (offsets.capacity() < ((long) firstRow + rowCount + 1) * 4) {
+            return false;
+        }
+        long address = offsets.memoryAddress() + 4L * firstRow;
+        boolean nullable = hasNulls(vector, firstRow, rowCount);
+        for (int row = 0; row < rowCount; row++) {
+            if (!nullable || !vector.isNull(firstRow + row)) {
+                int start = MemoryUtil.getInt(address + 4L * row);
+                byte[] value = new byte[MemoryUtil.getInt(address + 4L * row + 4) - start];
+                data.getBytes(start, value);
+                out[row] = value;
+            }
+        }
+        return true;
+    }
+
+    private static boolean readUuids(FixedSizeBinaryVector vector, int firstRow, int rowCount, Object[] out) {
+        ArrowBuf data = vector.getDataBuffer();
+        if (data.capacity() < ((long) firstRow + rowCount) * 16) {
             return false;
         }
         long address = data.memoryAddress() + 16L * firstRow;
-        int scale = vector.getScale();
         boolean nullable = hasNulls(vector, firstRow, rowCount);
+        for (int row = 0; row < rowCount; row++) {
+            if (!nullable || !vector.isNull(firstRow + row)) {
+                out[row] = new UUID(
+                    Long.reverseBytes(MemoryUtil.getLong(address + 16L * row)),
+                    Long.reverseBytes(MemoryUtil.getLong(address + 16L * row + 8))).toString();
+            }
+        }
+        return true;
+    }
+
+    private static boolean readTimes(FieldVector vector, int firstRow, int rowCount, Object[] out) {
+        ArrowType.Time type = (ArrowType.Time) vector.getField().getType();
+        int width = type.getBitWidth() / 8;
+        ArrowBuf data = vector.getDataBuffer();
+        if (data.capacity() < ((long) firstRow + rowCount) * width) {
+            return false;
+        }
+        long nanos = 1_000_000_000L / perSecond(type.getUnit());
+        long address = data.memoryAddress() + (long) firstRow * width;
+        boolean nullable = hasNulls(vector, firstRow, rowCount);
+        for (int row = 0; row < rowCount; row++) {
+            if (!nullable || !vector.isNull(firstRow + row)) {
+                out[row] = time(nanos * (width == 4 ? MemoryUtil.getInt(address + 4L * row) : MemoryUtil.getLong(address + 8L * row)));
+            }
+        }
+        return true;
+    }
+
+    private static long perSecond(TimeUnit unit) {
+        return switch (unit) {
+            case SECOND -> 1L;
+            case MILLISECOND -> 1_000L;
+            case MICROSECOND -> 1_000_000L;
+            case NANOSECOND -> 1_000_000_000L;
+        };
+    }
+
+    /** Most values fit in 64 bits, which needs no BigInteger. Some drivers send only 4 or 8 bytes, see {@link ShortDecimals}. */
+    private static boolean readDecimals(FieldVector vector, ArrowType.Decimal type, int firstRow, int rowCount, Object[] out) {
+        ArrowBuf data = vector.getDataBuffer();
+        int width = type.getBitWidth() / 8;
+        if (data.capacity() < ((long) firstRow + rowCount) * width) {
+            return false;
+        }
+        long address = data.memoryAddress() + (long) firstRow * width;
+        int scale = type.getScale();
+        boolean nullable = hasNulls(vector, firstRow, rowCount);
+        if (width < 16) {
+            for (int row = 0; row < rowCount; row++) {
+                if (!nullable || !vector.isNull(firstRow + row)) {
+                    out[row] = BigDecimal.valueOf(
+                        width == 4 ? MemoryUtil.getInt(address + 4L * row) : MemoryUtil.getLong(address + 8L * row), scale);
+                }
+            }
+            return true;
+        }
         for (int row = 0; row < rowCount; row++) {
             if (!nullable || !vector.isNull(firstRow + row)) {
                 long low = MemoryUtil.getLong(address + 16L * row);
                 long high = MemoryUtil.getLong(address + 16L * row + 8);
-                out[row] = high == low >> 63 ? BigDecimal.valueOf(low, scale) : vector.getObject(firstRow + row);
+                out[row] = high == low >> 63 ? BigDecimal.valueOf(low, scale) : (BigDecimal) vector.getObject(firstRow + row);
             }
         }
         return true;
@@ -268,30 +349,23 @@ public final class ArrowValues {
         return true;
     }
 
-    /** Timestamps without a time zone or in UTC; other zones need their rules for each value. */
     private static boolean readTimestamps(TimeStampVector vector, int firstRow, int rowCount, Object[] out) {
         ArrowType.Timestamp type = (ArrowType.Timestamp) vector.getField().getType();
         ArrowBuf data = vector.getDataBuffer();
-        boolean utc = type.getTimezone() != null;
-        if (data.capacity() < ((long) firstRow + rowCount) * 8
-            || utc && !ZoneOffset.UTC.equals(ZoneId.of(type.getTimezone()).normalized())) {
+        if (data.capacity() < ((long) firstRow + rowCount) * 8) {
             return false;
         }
-        long perSecond = switch (type.getUnit()) {
-            case SECOND -> 1L;
-            case MILLISECOND -> 1_000L;
-            case MICROSECOND -> 1_000_000L;
-            case NANOSECOND -> 1_000_000_000L;
-        };
+        long perSecond = perSecond(type.getUnit());
         int nanos = (int) (1_000_000_000L / perSecond);
         long address = data.memoryAddress() + 8L * firstRow;
         boolean nullable = hasNulls(vector, firstRow, rowCount);
+        ZoneOffsets offsets = type.getTimezone() == null ? null : new ZoneOffsets(ZoneId.of(type.getTimezone()));
         for (int row = 0; row < rowCount; row++) {
             if (!nullable || !vector.isNull(firstRow + row)) {
                 long value = MemoryUtil.getLong(address + 8L * row);
-                LocalDateTime time = LocalDateTime.ofEpochSecond(
-                    Math.floorDiv(value, perSecond), (int) Math.floorMod(value, perSecond) * nanos, ZoneOffset.UTC);
-                out[row] = utc ? OffsetDateTime.of(time, ZoneOffset.UTC) : time;
+                long second = Math.floorDiv(value, perSecond);
+                int nano = (int) Math.floorMod(value, perSecond) * nanos;
+                out[row] = offsets == null ? LocalDateTime.ofEpochSecond(second, nano, ZoneOffset.UTC) : offsets.toDateTime(second, nano);
             }
         }
         return true;
@@ -305,7 +379,9 @@ public final class ArrowValues {
     }
 
     private static ArrowColumnReader rawReader(FieldVector vector, DictionaryProvider dictionaries) {
-        if (vector instanceof BitVector v) {
+        if (vector.getField().getType() instanceof ArrowType.Decimal type && type.getBitWidth() <= 128) {
+            return decimalReader(vector, type);
+        } else if (vector instanceof BitVector v) {
             return row -> v.get(row) != 0;
         } else if (vector instanceof TinyIntVector v) {
             return v::get;
@@ -327,8 +403,6 @@ public final class ArrowValues {
             return v::get;
         } else if (vector instanceof Float8Vector v) {
             return v::get;
-        } else if (vector instanceof DecimalVector v) {
-            return decimalReader(v);
         } else if (vector instanceof Decimal256Vector v) {
             return v::getObject;
         } else if (vector instanceof VarCharVector v) {
@@ -404,9 +478,9 @@ public final class ArrowValues {
     }
 
     /** Arrow Java reads 16 bytes per value even if the driver sends decimals of 4 or 8 bytes, as the MySQL one does. */
-    private static ArrowColumnReader decimalReader(DecimalVector v) {
-        int scale = v.getScale();
-        return switch (((ArrowType.Decimal) v.getField().getType()).getBitWidth()) {
+    private static ArrowColumnReader decimalReader(FieldVector v, ArrowType.Decimal type) {
+        int scale = type.getScale();
+        return switch (type.getBitWidth()) {
             case 32 -> row -> BigDecimal.valueOf(v.getDataBuffer().getInt(4L * row), scale);
             case 64 -> row -> BigDecimal.valueOf(v.getDataBuffer().getLong(8L * row), scale);
             default -> v::getObject;

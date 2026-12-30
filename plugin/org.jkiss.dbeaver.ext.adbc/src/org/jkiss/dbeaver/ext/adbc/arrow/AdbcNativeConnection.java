@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Owns the allocator, database and connection handles of one native ADBC driver instance.
@@ -75,6 +76,12 @@ public final class AdbcNativeConnection implements AutoCloseable {
     // JSON and other types without an Arrow type as text. Older servers do not know the setting
     private static final TypedKey<String> CLICKHOUSE_OTHER_TYPES =
         new TypedKey<>("clickhouse.setting.output_format_arrow_unsupported_types", String.class);
+    // The server compresses results with one thread, which takes longer than sending them within the same computer
+    private static final String HTTP_COMPRESSION = "enable_http_compression";
+    private static final TypedKey<String> CLICKHOUSE_COMPRESSION =
+        new TypedKey<>("clickhouse.setting." + HTTP_COMPRESSION, String.class);
+    private static final Pattern LOCAL_URI =
+        Pattern.compile("[a-z]+://([^/?#]*@)?(localhost|127\\.0\\.0\\.1|\\[::1])(:\\d+)?([/?#].*)?", Pattern.CASE_INSENSITIVE);
 
     // The driver collects this much of a COPY before it returns the first rows. The default of 16 MB takes long on a network
     private static final TypedKey<String> POSTGRESQL_BATCH_BYTES =
@@ -92,6 +99,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
     private final TypedKey<String> zeroDates;
     private final boolean clickHouse;
     private boolean clickHouseText;
+    private boolean compressed = true;
     private ZoneId clickHouseZone = ZoneOffset.UTC;
     private String productName;
     private String productVersion;
@@ -126,6 +134,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
             AdbcNativeConnection result = new AdbcNativeConnection(allocator, database, database.connect());
             try {
                 if (result.clickHouse) {
+                    result.compressed = isCompressed(options);
                     result.readClickHouseInfo();
                 } else {
                     result.readInfo();
@@ -144,6 +153,13 @@ public final class AdbcNativeConnection implements AutoCloseable {
             allocator.close();
             throw e;
         }
+    }
+
+    /** False if the ClickHouse server is on this computer, unless the connection says something about compression. */
+    static boolean isCompressed(Map<String, String> options) {
+        String uri = options.getOrDefault("uri", "");
+        return uri.contains(HTTP_COMPRESSION) || options.containsKey(CLICKHOUSE_COMPRESSION.getKey())
+            || !LOCAL_URI.matcher(uri).matches();
     }
 
     public BufferAllocator getAllocator() {
@@ -310,6 +326,9 @@ public final class AdbcNativeConnection implements AutoCloseable {
                 } else if (clickHouse) {
                     statement.setOption(CLICKHOUSE_SESSION, newId());
                     statement.setOption(CLICKHOUSE_QUERY, queryId);
+                    if (!compressed) {
+                        statement.setOption(CLICKHOUSE_COMPRESSION, "0");
+                    }
                     if (clickHouseText) {
                         statement.setOption(CLICKHOUSE_OTHER_TYPES, "text");
                     }

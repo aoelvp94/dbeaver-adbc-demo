@@ -123,7 +123,7 @@ What the plugin does differently for this driver:
 - Dates such as `0000-00-00` show as NULL, like in DBeaver's MySQL connections over JDBC. `BIT` columns show as numbers.
 - Names go in backticks, and backslashes in filter values are escaped.
 
-`local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. The speed compared with JDBC has not been measured.
+`local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. Decimals of up to 9 digits need the class `ShortDecimals` for results of more than 512 rows, because of [a gap in Arrow Java](https://github.com/apache/arrow-java/issues/1228). [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql).
 
 MariaDB has its [own driver](https://docs.adbc-drivers.org/drivers/mariadb/), which behaves the same way and gets the same treatment. Choose MariaDB and use a URI such as `mariadb://host:3306/database`. Tested with driver 0.2.0 on macOS arm64 and MariaDB 11.4, with the same checks. A `TIME` below 0 or from 24 hours on works there.
 
@@ -144,7 +144,7 @@ What the plugin does differently for this driver:
 - The driver does not report table columns, so the plugin takes them from an empty query on the table.
 - Names go in backticks, and quotes in filter values are escaped with a backslash, as some Databricks versions read `'it''s'` as `its`.
 
-`local.bench.Databricks <driver library> <uri>` checks this. It only reads, and may open the browser twice to sign in. The speed has not been measured.
+`local.bench.Databricks <driver library> <uri>` checks this. It only reads, and may open the browser twice to sign in. [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql).
 
 ### Redshift
 
@@ -174,6 +174,7 @@ What the plugin does differently for ClickHouse:
 - The driver does not list databases and tables, so the plugin reads them from `system.databases` and `system.tables`.
 - `DateTime`, `Enum`, `IPv4`, `IPv6` and 128 and 256-bit integers arrive as plain numbers or bytes. The plugin asks the server for the column types with `DESCRIBE` and converts them, also in arrays, but not in maps and tuples. `JSON` arrives as text.
 - The driver cannot cancel. The plugin cancels with `KILL QUERY`, which needs that permission.
+- On `localhost`, `127.0.0.1` and `[::1]` the plugin turns off HTTP compression, which takes the server longer than sending the data. If the address leads to another computer, as with an SSH tunnel, add `enable_http_compression=1` to the URI. On a fast network, `enable_http_compression=0` can help with other servers ([numbers](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql)).
 - Long numbers in filter values go in quotes, as ClickHouse would round them. This also applies to DataFusion.
 
 For Trino, an open result is read into memory before other work, as for MySQL, and queries without a limit get one. Dates, times and UUIDs in filters get their type, as in `DATE '2024-02-29'`. For Spark, names, strings, limits and the list of tables work as described for Databricks and Redshift.
@@ -182,7 +183,7 @@ The plugin refuses Spark's Thrift protocol (`api=thrift+binary` or `thrift+http`
 
 DataFusion starts empty. To read a file, run for example `SELECT * FROM '/path/to/file.parquet'` or `CREATE EXTERNAL TABLE t STORED AS PARQUET LOCATION '/path/to/file.parquet'`.
 
-`local.bench.Servers clickhouse|trino|spark|datafusion <driver library> <uri>` checks this. `bench/clickhouse.sql`, `trino.sql`, `spark.sql` and `datafusion.sql` have tables for `local.bench.TableData server <driver library> <uri>`. The speed has not been measured.
+`local.bench.Servers clickhouse|trino|spark|datafusion <driver library> <uri>` checks this. `bench/clickhouse.sql`, `trino.sql`, `spark.sql` and `datafusion.sql` have tables for `local.bench.TableData server <driver library> <uri>`. [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql) for ClickHouse, Trino and Spark. DataFusion has no official JDBC driver.
 
 chDB is not in the list: its driver (26.12.0) crashed the whole Java process, which would close DBeaver.
 
@@ -218,7 +219,7 @@ Choose Flight SQL and use `flightsql://host:port`. The connection is encrypted; 
 
 Tested only with driver 1.13.2 on macOS arm64 and [GizmoSQL](https://github.com/gizmodata/gizmosql) 1.42.5 (DuckDB), without encryption. Other servers, such as Dremio or StarRocks, may need changes of their own. In GizmoSQL, other work in the session ended an open result with an error, so the plugin reads that result into memory first and adds `LIMIT` to a query that has none.
 
-`local.bench.Servers gizmosql` checks this; `bench/gizmosql.sql` has the tables for `local.bench.TableData`. The speed has not been measured.
+`local.bench.Servers gizmosql` checks this; `bench/gizmosql.sql` has the tables for `local.bench.TableData`. [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql).
 
 ### macOS (Apple Silicon)
 
