@@ -25,11 +25,13 @@ public class TableData {
      * Values that do not work in a filter. Databases do not read intervals or infinite dates as Arrow prints them, TIMETZ
      * lost its offset and 24:00 is not a Java time. SQLite has no literal for infinity, and its driver cannot read a
      * column that changes type after the first rows. Trino compares a CHAR with a string only if the length is the same. PostgreSQL does not compare json and xml values,
-     * nor MySQL json ones, and Redshift a SUPER with a string. The MySQL driver cannot read a TIME below 0 or above 24 hours.
+     * nor MySQL json ones, and Redshift a SUPER with a string,
+     * nor Snowflake its semi-structured types. The MySQL driver cannot read a TIME below 0 or above 24 hours.
      */
     static final Set<String> KNOWN = Set.of("parity.iv", "t_interval.v", "t_date_infinity.v", "t_timestamp_infinity.v",
         "t_timetz.v", "t_time_24.v", "t_real_edges.v", "t_mixed_late", "types.iv", "types.j", "types.x",
-        "types_all.j", "t_super.v", "time_long", "types_all.c_trino", "types_all.iv", "types_all.im");
+        "types_all.j", "t_super.v", "time_long", "types_all.c_trino", "types_all.iv", "types_all.im",
+        "types_all.s_variant", "types_all.s_array", "types_all.s_object", "types_all.s_geography");
     /** MySQL databases of the server itself. */
     static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema", "system");
     static int tables, filters;

@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_custom`. The native driver libraries are not included.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -75,6 +75,8 @@ In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
 - Databricks: the address of a SQL warehouse and the driver library; sign in with the browser or a token (see [Databricks](#databricks)).
 - Redshift: the endpoint, the user and password, and the driver library (see [Redshift](#redshift)).
 - ClickHouse, Trino, Spark and DataFusion: see [below](#clickhouse-trino-spark-and-datafusion).
+- Snowflake: the account, and a user with a key pair or password (see [Snowflake](#snowflake)).
+- Flight SQL: the server address, user and password (see [Flight SQL](#flight-sql)).
 - Custom: the database URI, the driver library or the name of an installed driver, and the user and password. The driver's entrypoint and the name of the option that takes the URI are optional.
 
 Other ADBC options go in the "Driver properties" tab. A connection string on the command line works too:
@@ -181,6 +183,27 @@ DataFusion starts empty. To read a file, run for example `SELECT * FROM '/path/t
 `local.bench.Servers clickhouse|trino|spark|datafusion <driver library> <uri>` checks this. `bench/clickhouse.sql`, `trino.sql`, `spark.sql` and `datafusion.sql` have tables for `local.bench.TableData server <driver library> <uri>`. The speed has not been measured.
 
 chDB is not in the list: its driver (26.12.0) crashed the whole Java process, which would close DBeaver.
+
+### Snowflake
+
+Choose Snowflake and use `snowflake://<organization>-<account>/<database>?warehouse=<warehouse>`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/snowflake/) (Apache 2.0). Tested on macOS arm64 with a trial account, signing in with a key pair. The password login was only tested with a local stand-in server.
+
+For a key pair, enter the user and leave the password empty, add `&authenticator=SNOWFLAKE_JWT` to the URI, and set `adbc.snowflake.sql.client_option.jwt_private_key` to the key file in "Driver properties".
+
+- Next to a URI, the driver ignores its user and password options, so the plugin puts the ones from the form into the URI.
+- By default the driver reads timestamps in nanoseconds, which silently turned the year 0001 into 1754. The plugin asks for microseconds. Digits after the sixth are lost, and a filter on such a value finds no rows. Set `adbc.snowflake.sql.client_option.max_timestamp_precision` in "Driver properties" to change this.
+- For a page of rows, the plugin sets the session's `ROWS_PER_RESULTSET`, as Snowflake otherwise computes the whole result before the first row. A value you set yourself does not last.
+- `VARIANT`, `ARRAY`, `OBJECT` and `GEOGRAPHY` show as JSON text and do not work in a filter by value. `MAP` and `GEOMETRY` also show as JSON text, and `VECTOR` as a list; filters on these three were not tried. `DECFLOAT` shows as its two parts, exponent and significand, instead of a number.
+
+`local.bench.Servers snowflake` checks this; `bench/snowflake.sql` has the tables for `local.bench.TableData`. [Speed compared with JDBC](bench/BENCH.md#snowflake).
+
+### Flight SQL
+
+Choose Flight SQL and use `flightsql://host:port`. The connection is encrypted; add `?transport=tcp` for a server without encryption. The driver is Apache Arrow's.
+
+Tested only with driver 1.13.2 on macOS arm64 and [GizmoSQL](https://github.com/gizmodata/gizmosql) 1.42.5 (DuckDB), without encryption. Other servers, such as Dremio or StarRocks, may need changes of their own. In GizmoSQL, other work in the session ended an open result with an error, so the plugin reads that result into memory first and adds `LIMIT` to a query that has none.
+
+`local.bench.Servers gizmosql` checks this; `bench/gizmosql.sql` has the tables for `local.bench.TableData`. The speed has not been measured.
 
 ### macOS (Apple Silicon)
 

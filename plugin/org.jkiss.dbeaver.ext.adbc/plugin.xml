@@ -149,6 +149,30 @@
                     <parameter name="adbc.database-option" value="uri"/>
                 </driver>
                 <driver
+                    id="adbc_snowflake"
+                    label="Snowflake (ADBC)"
+                    description="Snowflake through the ADBC Driver Foundry driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="snowflake://organization-account/database?warehouse=COMPUTE_WH"
+                    customDriverLoader="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="snowflake"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                    <parameter name="adbc.login-hint" value="For a key pair, leave the password empty, add authenticator=SNOWFLAKE_JWT to the URI and set adbc.snowflake.sql.client_option.jwt_private_key to the key file in Driver properties."/>
+                </driver>
+                <driver
+                    id="adbc_flightsql"
+                    label="Flight SQL (ADBC)"
+                    description="Servers with Arrow Flight SQL, through the Apache Arrow ADBC driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="flightsql://host:31337"
+                    customDriverLoader="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="flightsql"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                    <parameter name="adbc.login-hint" value="The connection is encrypted. For a server without encryption, add ?transport=tcp to the URI."/>
+                </driver>
+                <driver
                     id="adbc_custom"
                     label="Custom ADBC driver"
                     description="Any ADBC driver library or driver manifest installed with dbc"

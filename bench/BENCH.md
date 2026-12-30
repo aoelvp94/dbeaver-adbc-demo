@@ -261,6 +261,21 @@ Over a network the speed of the connection decides. `wide_100k` through a relay 
 
 JDBC reads the whole result before the first row here, which is its default outside a transaction. Raw output: `results/macos-arm64/postgres-copy.txt`.
 
+## Snowflake
+
+`local.bench.SnowflakeBench` on 2026-12-30, on the Apple M4 with Java 25, over a home internet connection to a trial account with an X-Small warehouse. JDBC 4.4.2, both drivers with their default settings, interleaved in one JVM, with Snowflake's result cache off. Median (minimum) of 7 rounds after one warmup round:
+
+| Query | JDBC | Plugin |
+|---|---|---|
+| `TPCH_SF1.ORDERS`, all 1.5M rows × 9 columns | 6.3 s (5.9) | 4.4 s (3.7) |
+| `wide_1m`, all 1M rows × 11 columns | 4.4 s (4.0) | 4.1 s (3.9) |
+| `TPCH_SF1.ORDERS`, first 200 rows | 0.16 s (0.15) | 0.34 s (0.16) |
+| `wide_1m`, first 200 rows | 0.17 s (0.16) | 0.45 s (0.20) |
+
+Both drivers returned the same values in both tables. Between 1.1 and 2.4 s of the time for all rows passes before the first row arrives, with either driver; the plugin can only speed up the rest. The network adds noise: single rounds took up to 11 s with JDBC and 8.8 s with the plugin.
+
+For the first 200 rows JDBC is faster. Before the plugin set `ROWS_PER_RESULTSET`, it took 1.2 s for `ORDERS` and 2.5 s for `wide_1m`, because Snowflake computed the whole result. Setting it takes one more request, of about 0.1 s, when the limit changes. Here it changes before every one of these queries, because they alternate with queries for all rows.
+
 ## Reproduce
 
 ```
