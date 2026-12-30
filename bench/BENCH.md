@@ -276,6 +276,26 @@ Both drivers returned the same values in both tables. Between 1.1 and 2.4 s of t
 
 For the first 200 rows JDBC is faster. Before the plugin set `ROWS_PER_RESULTSET`, it took 1.2 s for `ORDERS` and 2.5 s for `wide_1m`, because Snowflake computed the whole result. Setting it takes one more request, of about 0.1 s, when the limit changes. Here it changes before every one of these queries, because they alternate with queries for all rows.
 
+## BigQuery
+
+`local.bench.BigQueryBench` on 2026-12-30, on the Apple M4 with Java 25, over a home internet connection to a sandbox project. Google's JDBC driver 1.13.1, interleaved with the plugin in one JVM, without the query cache. `wide_1m` has 1M rows × 11 columns. Median (minimum) of 5 rounds after one warmup round:
+
+| Query | JDBC | Plugin |
+|---|---|---|
+| `wide_1m`, all rows | 15.2 s (14.6) | 9.6 s (8.9) |
+| `wide_1m`, first 200 rows | 10.0 s (9.8) | 0.49 s (0.46) |
+
+JDBC had `EnableHighThroughputAPI=1`. With its default settings it had read only 200,000 rows after 58 s.
+
+The first 200 rows are faster because the plugin adds `LIMIT`. This measures the JDBC driver with `setMaxRows(200)`; whether DBeaver adds a limit of its own over JDBC was not checked. With the limit in the query there is no difference. Median (minimum), one driver after the other:
+
+| Query | JDBC | Plugin |
+|---|---|---|
+| `SELECT 1`, 8 times | 0.33 s (0.29) | 0.53 s (0.46) |
+| `wide_1m` with `LIMIT 200`, 7 times | 0.45 s (0.42) | 0.46 s (0.42) |
+
+Both drivers returned the same values in `wide_1m` and in the public table `samples.shakespeare` (164,656 rows).
+
 ## Reproduce
 
 ```

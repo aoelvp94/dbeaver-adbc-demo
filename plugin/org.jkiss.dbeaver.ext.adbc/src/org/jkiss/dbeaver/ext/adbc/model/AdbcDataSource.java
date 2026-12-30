@@ -169,6 +169,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         } else if (BIGQUERY_URI.matcher(database).lookingAt()) {
             database = addBigQueryDataset(database); // the login is in the URI or on the computer, not a user and password
             dialect = new AdbcDatabricksDialect("BigQuery");
+            // Small results come with the answer, in about 0.5 s instead of 2 to 3. For others BigQuery creates a job, as without it
+            options.putIfAbsent("bigquery.query.job_creation_mode", "optional");
         } else {
             if (!user.isEmpty()) {
                 options.put("username", user);

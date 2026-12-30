@@ -2785,10 +2785,10 @@ index 0000000..5fbc9ca
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java
 new file mode 100644
-index 0000000..8850852
+index 0000000..28cbd30
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,135 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2898,7 +2898,8 @@ index 0000000..8850852
 +    private static VectorSchemaRoot take(@NotNull VectorSchemaRoot root) {
 +        List<FieldVector> vectors = new ArrayList<>();
 +        for (FieldVector vector : root.getFieldVectors()) {
-+            TransferPair transfer = vector.getTransferPair(vector.getAllocator());
++            // With the field: without it, some vectors lose their metadata, which says that 16 bytes are a UUID
++            TransferPair transfer = vector.getTransferPair(vector.getField(), vector.getAllocator());
 +            transfer.transfer();
 +            vectors.add((FieldVector) transfer.getTo());
 +        }
@@ -3406,10 +3407,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..5cb616c
+index 0000000..0a0256b
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,821 @@
+@@ -0,0 +1,823 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3581,6 +3582,8 @@ index 0000000..5cb616c
 +        } else if (BIGQUERY_URI.matcher(database).lookingAt()) {
 +            database = addBigQueryDataset(database); // the login is in the URI or on the computer, not a user and password
 +            dialect = new AdbcDatabricksDialect("BigQuery");
++            // Small results come with the answer, in about 0.5 s instead of 2 to 3. For others BigQuery creates a job, as without it
++            options.putIfAbsent("bigquery.query.job_creation_mode", "optional");
 +        } else {
 +            if (!user.isEmpty()) {
 +                options.put("username", user);

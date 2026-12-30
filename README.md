@@ -193,10 +193,10 @@ It signs in with your computer's Google login, from `gcloud auth application-def
 
 - The driver sends a default dataset with every query, and BigQuery refuses an empty one. Without `DatasetId` in the URI, the plugin sends `no_default_dataset`, so tables need their dataset in the query: `SELECT * FROM my_dataset.my_table`. With `?DatasetId=my_dataset` they do not.
 - For a page of rows, the plugin adds `LIMIT` to a query that has none. On a query with 5M rows, that halved the time to the first 200. It does not lower the bytes that BigQuery bills.
-- Even `SELECT 1` took 2 to 3 seconds.
+- The plugin turns on the driver's `bigquery.query.job_creation_mode=optional`. Small results then take about 0.5 s instead of 2 to 3. The driver calls this experimental and says that some types may be wrong. With and without it, all the types tried gave the same values. To turn it off, set it to `required` in "Driver properties".
 - A NULL array shows as an empty one. `GEOGRAPHY` shows as text and does not work in a filter by value.
 
-`local.bench.Servers bigquery` checks this; `bench/bigquery.sql` has the tables for `local.bench.TableData`. The speed compared with JDBC has not been measured.
+`local.bench.Servers bigquery` checks this; `bench/bigquery.sql` has the tables for `local.bench.TableData`. [Speed compared with JDBC](bench/BENCH.md#bigquery).
 
 ### Snowflake
 

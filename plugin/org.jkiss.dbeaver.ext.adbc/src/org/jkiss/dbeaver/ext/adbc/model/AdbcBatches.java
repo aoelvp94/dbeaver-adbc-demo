@@ -107,7 +107,8 @@ class AdbcBatches implements AutoCloseable {
     private static VectorSchemaRoot take(@NotNull VectorSchemaRoot root) {
         List<FieldVector> vectors = new ArrayList<>();
         for (FieldVector vector : root.getFieldVectors()) {
-            TransferPair transfer = vector.getTransferPair(vector.getAllocator());
+            // With the field: without it, some vectors lose their metadata, which says that 16 bytes are a UUID
+            TransferPair transfer = vector.getTransferPair(vector.getField(), vector.getAllocator());
             transfer.transfer();
             vectors.add((FieldVector) transfer.getTo());
         }

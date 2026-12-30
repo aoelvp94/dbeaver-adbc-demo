@@ -8,6 +8,7 @@ import java.math.BigDecimal;
 import java.sql.*;
 import java.time.*;
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * JDBC and the ADBC plugin on Snowflake, interleaved in one JVM, without Snowflake's result cache.
@@ -36,25 +37,32 @@ public class SnowflakeBench {
         p.put("db", "ADBC_TEST"); p.put("warehouse", "COMPUTE_WH"); // as in the URI
         p.put("USE_CACHED_RESULT", "false");
         Connection jdbc = DriverManager.getConnection("jdbc:snowflake://" + a[2] + ".snowflakecomputing.com/", p);
-        String sql = "SELECT * FROM " + a[4];
-        if (a[5].equals("compare")) {
+        compare(ds, jdbc, a[4], () -> "SELECT * FROM " + a[4], a[5]);
+        System.exit(0);
+    }
+
+    /** {@code what} is "compare", for the values, or the number of rounds, for the times. */
+    static void compare(AdbcDataSource ds, Connection jdbc, String name, Supplier<String> query, String what) throws Exception {
+        if (what.equals("compare")) {
+            String sql = query.get();
             long[][] sums = new long[2][2];
             jdbc(jdbc, sql, 0, v -> add(sums[0], v));
             plugin(ds, sql, 0, v -> add(sums[1], v));
-            System.out.println(a[4] + " rows " + sums[0][0] + "/" + sums[1][0] + (Arrays.equals(sums[0], sums[1]) ? " SAME" : " DIFFERENT"));
+            System.out.println(name + " rows " + sums[0][0] + "/" + sums[1][0] + (Arrays.equals(sums[0], sums[1]) ? " SAME" : " DIFFERENT"));
             Object[][] one = new Object[2][];
             jdbc(jdbc, sql + " ORDER BY 1 LIMIT 1", 0, v -> one[0] = v.clone());
             plugin(ds, sql + " ORDER BY 1 LIMIT 1", 0, v -> one[1] = v.clone());
             for (Object[] o : one) System.out.println("  " + Arrays.toString(Arrays.stream(o).map(SnowflakeBench::text).toArray()));
-            System.exit(0);
+            return;
         }
         String[] modes = {"all jdbc", "all plugin", "page jdbc", "page plugin"};
         Map<String, List<double[]>> times = new LinkedHashMap<>();
-        int rounds = Integer.parseInt(a[5]);
+        int rounds = Integer.parseInt(what);
         for (int r = -1; r < rounds; r++) {
             for (int k = 0; k < 4; k++) {
                 String m = modes[(k + Math.max(r, 0)) % 4];
                 int limit = m.startsWith("page") ? 200 : 0;
+                String sql = query.get();
                 long t0 = System.nanoTime();
                 long n = m.endsWith("jdbc") ? jdbc(jdbc, sql, limit, null) : plugin(ds, sql, limit, null);
                 double all = (System.nanoTime() - t0) / 1e6, start = (first - t0) / 1e6;
@@ -63,7 +71,7 @@ public class SnowflakeBench {
         }
         for (String m : modes) {
             List<double[]> t = times.get(m);
-            StringBuilder s = new StringBuilder(String.format("%-46s %-11s rows=%7.0f", a[4], m, t.get(0)[3]));
+            StringBuilder s = new StringBuilder(String.format("%-46s %-11s rows=%7.0f", name, m, t.get(0)[3]));
             String[] parts = {"total", "first", "read"};
             for (int i = 0; i < 3; i++) {
                 int c = i;
@@ -72,7 +80,6 @@ public class SnowflakeBench {
             }
             System.out.println(s);
         }
-        System.exit(0);
     }
 
     static void run(AdbcDataSource ds, String sql) throws Exception {
