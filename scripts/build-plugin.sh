@@ -23,8 +23,8 @@ git -C "$WORK/dbeaver" apply "$ROOT/dbeaver-adbc-plugin.patch"
 P=org.jkiss.dbeaver.ext.adbc
 cp -R "$ROOT/plugin/$P/icons" "$WORK/dbeaver/plugins/$P/"
 # the patch must hold the same sources as plugin/
-diff -r -x lib "$ROOT/plugin/$P" "$WORK/dbeaver/plugins/$P"
-diff -r "$ROOT/plugin/$P.ui" "$WORK/dbeaver/plugins/$P.ui"
+diff -r -x lib -x target "$ROOT/plugin/$P" "$WORK/dbeaver/plugins/$P"
+diff -r -x target "$ROOT/plugin/$P.ui" "$WORK/dbeaver/plugins/$P.ui"
 "$ROOT/scripts/fetch-plugin-libs.sh" "$WORK/dbeaver/plugins/$P/lib"
 
 D=:org.jkiss.dbeaver

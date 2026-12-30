@@ -7,6 +7,7 @@ import org.apache.arrow.vector.ipc.ArrowReader;
 import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowColumnReader;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
+import org.jkiss.dbeaver.ext.adbc.arrow.ShortDecimals;
 import org.jkiss.dbeaver.ext.adbc.model.AdbcDataSource;
 import org.jkiss.dbeaver.ext.adbc.model.AdbcValueHandlerProvider;
 import org.jkiss.dbeaver.model.data.DBDValueHandler;
@@ -123,6 +124,7 @@ public class Bench {
             try (AdbcStatement.QueryResult qr = st.executeQuery()) {
                 ArrowReader reader = qr.getReader();
                 VectorSchemaRoot root = reader.getVectorSchemaRoot();
+                ShortDecimals.prepare(root);
                 while (reader.loadNextBatch()) {
                     int n = root.getRowCount();
                     if (materialize) {

@@ -23,12 +23,17 @@ import org.jkiss.dbeaver.model.struct.DBSTypedObject;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.temporal.Temporal;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class AdbcDialect extends BasicSQLDialect {
 
     private static final Pattern LITERAL = Pattern.compile(
         "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?|true|false", Pattern.CASE_INSENSITIVE);
+
+    // Java leaves out seconds that are zero, and BigQuery does not read such a time
+    private static final Pattern NO_SECONDS = Pattern.compile("((?:.*T)?\\d\\d:\\d\\d)(Z|[+-]\\d\\d:\\d\\d.*)?");
 
     @NotNull
     @Override
@@ -64,6 +69,12 @@ public class AdbcDialect extends BasicSQLDialect {
         if (value instanceof CharSequence && attribute.getDataKind() != DBPDataKind.DATETIME
             && LITERAL.matcher(strValue).matches()) {
             return strValue; // typed in by the user for a number or boolean column
+        }
+        if (value instanceof Temporal) {
+            Matcher time = NO_SECONDS.matcher(strValue);
+            if (time.matches()) {
+                return getQuotedString(time.group(1) + ":00" + (time.group(2) == null ? "" : time.group(2)));
+            }
         }
         return getQuotedString(strValue);
     }

@@ -23,6 +23,7 @@ import org.apache.arrow.vector.util.TransferPair;
 import org.jkiss.code.NotNull;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
+import org.jkiss.dbeaver.ext.adbc.arrow.ShortDecimals;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -47,6 +48,7 @@ class AdbcBatches implements AutoCloseable {
     AdbcBatches(@NotNull ArrowReader reader) throws IOException {
         this.reader = reader;
         this.current = reader.getVectorSchemaRoot();
+        ShortDecimals.prepare(current);
     }
 
     @NotNull
@@ -107,7 +109,8 @@ class AdbcBatches implements AutoCloseable {
     private static VectorSchemaRoot take(@NotNull VectorSchemaRoot root) {
         List<FieldVector> vectors = new ArrayList<>();
         for (FieldVector vector : root.getFieldVectors()) {
-            TransferPair transfer = vector.getTransferPair(vector.getAllocator());
+            // With the field: without it, some vectors lose their metadata, which says that 16 bytes are a UUID
+            TransferPair transfer = vector.getTransferPair(vector.getField(), vector.getAllocator());
             transfer.transfer();
             vectors.add((FieldVector) transfer.getTo());
         }

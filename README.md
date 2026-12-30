@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_bigquery`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -14,6 +14,7 @@ Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at 
 - `bench/`: harness sources, `run_bench.sh`, `report.py`, results (`BENCH.md`, `bench.json`, `parity-*.json`).
 - `screenshots/`: SQL editor grid, navigator, and table editor taken from a local CE build under Xvfb, plus `table-editor-macos.png` from a native macOS build.
 - `scripts/fetch-plugin-libs.sh`: downloads the Arrow / ADBC Java jars into `lib/` (Maven Central).
+- `scripts/check-engine.py`: starts a database, tests the plugin with it and removes it ([AGENTS.md](AGENTS.md)).
 - `scripts/build-plugin.sh`, `scripts/check-release.py`: build the two plugin jars, and check them in a released DBeaver.
 
 ## Apply the patch and build
@@ -58,7 +59,7 @@ done
 
 [`checks.yml`](.github/workflows/checks.yml) runs for every pull request and on `main`. It builds the two jars with `scripts/build-plugin.sh`, and `scripts/check-release.py` installs them in a released DBeaver. There it runs the harness in `bench/` with DBeaver's own code and Java (overlapping queries, isolated connections, the Data tab, and values compared with JDBC), then starts DBeaver and waits until it connects to DuckDB and SQLite.
 
-The databases that need a server are not part of these checks. To run them on your computer (JDK 21 for the first line, JDK 25 for the last):
+The databases that need a server are not part of these checks. `scripts/check-engine.py` tests each of them with one command: see [AGENTS.md](AGENTS.md), for reviewers and their AI agents. To run the checks above on your computer (JDK 21 for the first line, JDK 25 for the last):
 
 ```bash
 scripts/build-plugin.sh /tmp/dbeaver-build dist
@@ -75,6 +76,7 @@ In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
 - Databricks: the address of a SQL warehouse and the driver library; sign in with the browser or a token (see [Databricks](#databricks)).
 - Redshift: the endpoint, the user and password, and the driver library (see [Redshift](#redshift)).
 - ClickHouse, Trino, Spark and DataFusion: see [below](#clickhouse-trino-spark-and-datafusion).
+- BigQuery: the project ID, with the Google login of your computer (see [BigQuery](#bigquery)).
 - Snowflake: the account, and a user with a key pair or password (see [Snowflake](#snowflake)).
 - Flight SQL: the server address, user and password (see [Flight SQL](#flight-sql)).
 - Custom: the database URI, the driver library or the name of an installed driver, and the user and password. The driver's entrypoint and the name of the option that takes the URI are optional.
@@ -121,7 +123,7 @@ What the plugin does differently for this driver:
 - Dates such as `0000-00-00` show as NULL, like in DBeaver's MySQL connections over JDBC. `BIT` columns show as numbers.
 - Names go in backticks, and backslashes in filter values are escaped.
 
-`local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. The speed compared with JDBC has not been measured.
+`local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. Decimals of up to 9 digits need the class `ShortDecimals` for results of more than 512 rows, because of [a gap in Arrow Java](https://github.com/apache/arrow-java/issues/1228). [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql).
 
 MariaDB has its [own driver](https://docs.adbc-drivers.org/drivers/mariadb/), which behaves the same way and gets the same treatment. Choose MariaDB and use a URI such as `mariadb://host:3306/database`. Tested with driver 0.2.0 on macOS arm64 and MariaDB 11.4, with the same checks. A `TIME` below 0 or from 24 hours on works there.
 
@@ -142,7 +144,7 @@ What the plugin does differently for this driver:
 - The driver does not report table columns, so the plugin takes them from an empty query on the table.
 - Names go in backticks, and quotes in filter values are escaped with a backslash, as some Databricks versions read `'it''s'` as `its`.
 
-`local.bench.Databricks <driver library> <uri>` checks this. It only reads, and may open the browser twice to sign in. The speed has not been measured.
+`local.bench.Databricks <driver library> <uri>` checks this. It only reads, and may open the browser twice to sign in. [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql).
 
 ### Redshift
 
@@ -172,6 +174,7 @@ What the plugin does differently for ClickHouse:
 - The driver does not list databases and tables, so the plugin reads them from `system.databases` and `system.tables`.
 - `DateTime`, `Enum`, `IPv4`, `IPv6` and 128 and 256-bit integers arrive as plain numbers or bytes. The plugin asks the server for the column types with `DESCRIBE` and converts them, also in arrays, but not in maps and tuples. `JSON` arrives as text.
 - The driver cannot cancel. The plugin cancels with `KILL QUERY`, which needs that permission.
+- On `localhost`, `127.0.0.1` and `[::1]` the plugin turns off HTTP compression, which takes the server longer than sending the data. If the address leads to another computer, as with an SSH tunnel, add `enable_http_compression=1` to the URI. On a fast network, `enable_http_compression=0` can help with other servers ([numbers](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql)).
 - Long numbers in filter values go in quotes, as ClickHouse would round them. This also applies to DataFusion.
 
 For Trino, an open result is read into memory before other work, as for MySQL, and queries without a limit get one. Dates, times and UUIDs in filters get their type, as in `DATE '2024-02-29'`. For Spark, names, strings, limits and the list of tables work as described for Databricks and Redshift.
@@ -180,9 +183,22 @@ The plugin refuses Spark's Thrift protocol (`api=thrift+binary` or `thrift+http`
 
 DataFusion starts empty. To read a file, run for example `SELECT * FROM '/path/to/file.parquet'` or `CREATE EXTERNAL TABLE t STORED AS PARQUET LOCATION '/path/to/file.parquet'`.
 
-`local.bench.Servers clickhouse|trino|spark|datafusion <driver library> <uri>` checks this. `bench/clickhouse.sql`, `trino.sql`, `spark.sql` and `datafusion.sql` have tables for `local.bench.TableData server <driver library> <uri>`. The speed has not been measured.
+`local.bench.Servers clickhouse|trino|spark|datafusion <driver library> <uri>` checks this. `bench/clickhouse.sql`, `trino.sql`, `spark.sql` and `datafusion.sql` have tables for `local.bench.TableData server <driver library> <uri>`. [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql) for ClickHouse, Trino and Spark. DataFusion has no official JDBC driver.
 
 chDB is not in the list: its driver (26.12.0) crashed the whole Java process, which would close DBeaver.
+
+### BigQuery
+
+Choose BigQuery and use `bigquery:///<project ID>`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/bigquery/) (Apache 2.0). Tested with driver 1.17.0 on macOS arm64.
+
+It signs in with your computer's Google login, from `gcloud auth application-default login`. For a service account, add `?OAuthType=1&AuthCredentials=<path of the key file>` to the URI; this was not tested.
+
+- The driver sends a default dataset with every query, and BigQuery refuses an empty one. Without `DatasetId` in the URI, the plugin sends `no_default_dataset`, so tables need their dataset in the query: `SELECT * FROM my_dataset.my_table`. With `?DatasetId=my_dataset` they do not.
+- For a page of rows, the plugin adds `LIMIT` to a query that has none. On a query with 5M rows, that halved the time to the first 200. It does not lower the bytes that BigQuery bills.
+- The plugin turns on the driver's `bigquery.query.job_creation_mode=optional`. Small results then take about 0.5 s instead of 2 to 3. The driver calls this experimental and says that some types may be wrong. With and without it, all the types tried gave the same values. To turn it off, set it to `required` in "Driver properties".
+- A NULL array shows as an empty one. `GEOGRAPHY` shows as text and does not work in a filter by value.
+
+`local.bench.Servers bigquery` checks this; `bench/bigquery.sql` has the tables for `local.bench.TableData`. [Speed compared with JDBC](bench/BENCH.md#bigquery).
 
 ### Snowflake
 
@@ -203,7 +219,7 @@ Choose Flight SQL and use `flightsql://host:port`. The connection is encrypted; 
 
 Tested only with driver 1.13.2 on macOS arm64 and [GizmoSQL](https://github.com/gizmodata/gizmosql) 1.42.5 (DuckDB), without encryption. Other servers, such as Dremio or StarRocks, may need changes of their own. In GizmoSQL, other work in the session ended an open result with an error, so the plugin reads that result into memory first and adds `LIMIT` to a query that has none.
 
-`local.bench.Servers gizmosql` checks this; `bench/gizmosql.sql` has the tables for `local.bench.TableData`. The speed has not been measured.
+`local.bench.Servers gizmosql` checks this; `bench/gizmosql.sql` has the tables for `local.bench.TableData`. [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql).
 
 ### macOS (Apple Silicon)
 

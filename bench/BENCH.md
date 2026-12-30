@@ -276,6 +276,77 @@ Both drivers returned the same values in both tables. Between 1.1 and 2.4 s of t
 
 For the first 200 rows JDBC is faster. Before the plugin set `ROWS_PER_RESULTSET`, it took 1.2 s for `ORDERS` and 2.5 s for `wide_1m`, because Snowflake computed the whole result. Setting it takes one more request, of about 0.1 s, when the limit changes. Here it changes before every one of these queries, because they alternate with queries for all rows.
 
+## BigQuery
+
+`local.bench.BigQueryBench` on 2026-12-30, on the Apple M4 with Java 25, over a home internet connection to a sandbox project. Google's JDBC driver 1.13.1, interleaved with the plugin in one JVM, without the query cache. `wide_1m` has 1M rows × 11 columns. Median (minimum) of 5 rounds after one warmup round:
+
+| Query | JDBC | Plugin |
+|---|---|---|
+| `wide_1m`, all rows | 15.2 s (14.6) | 9.6 s (8.9) |
+| `wide_1m`, first 200 rows | 10.0 s (9.8) | 0.49 s (0.46) |
+
+JDBC had `EnableHighThroughputAPI=1`. With its default settings it had read only 200,000 rows after 58 s.
+
+The first 200 rows are faster because the plugin adds `LIMIT`. This measures the JDBC driver with `setMaxRows(200)`; whether DBeaver adds a limit of its own over JDBC was not checked. With the limit in the query there is no difference. Median (minimum), one driver after the other:
+
+| Query | JDBC | Plugin |
+|---|---|---|
+| `SELECT 1`, 8 times | 0.33 s (0.29) | 0.53 s (0.46) |
+| `wide_1m` with `LIMIT 200`, 7 times | 0.45 s (0.42) | 0.46 s (0.42) |
+
+Both drivers returned the same values in `wide_1m` and in the public table `samples.shakespeare` (164,656 rows).
+
+## MySQL, MariaDB, ClickHouse, Trino, Spark and Flight SQL
+
+1M rows of 11 mixed columns, all read, measured on 2026-12-30 with `local.bench.TypeSpeed`: JDBC, the driver alone (Arrow batches, nothing converted) and the plugin take turns in one JVM (Java 25). Median of 5 rounds in ms, minimum in brackets. The databases ran in Docker on the same Mac, one at a time, except Databricks (a serverless warehouse of the Free Edition) and Redshift (serverless, 4 RPU). Differences of less than about 10% mean nothing.
+
+| database | JDBC | ADBC driver alone | plugin | speedup |
+|---|---|---|---|---|
+| Spark 4.0 | about 28,000, see below | 726 (679) | 860 (801) | about 30x |
+| PostgreSQL 17 | 1239 (1114) | 703 (668) | 795 (780) | 1.6x |
+| Flight SQL (GizmoSQL) | 654 (526) | 427 (407) | 450 (442) | 1.5x |
+| ClickHouse 26.12, on this computer | 563 (543) | 1176 (1167) | 433 (412) | 1.3x |
+| MySQL 8.4 | 1935 (1782) | 1591 (1526) | 1616 (1585) | 1.2x |
+| MariaDB 11.4 | 1678 (1526) | 1484 (1470) | 1605 (1533) | 1.0x |
+| Trino 484 | 2411 (2321) | 2411 (2294) | 2381 (2281) | 1.0x |
+| DataFusion 0.30 | no official driver | 3 (3) | 124 (107) | |
+| Databricks, over the internet | 7615 (6332) | 9261 (8234) | 8518 (8336) | 0.9x |
+| Redshift, over the internet, 200,000 rows | 7073 (6857) | 7213 (5296) | 5638 (5222) | 1.3x, within the noise |
+
+JDBC drivers: PostgreSQL 42.7.14, MySQL 26.10.0, MariaDB 4.0.0, ClickHouse 0.11.3, Trino 484, Flight SQL 20.0.0 the Hive driver 2.3.10 that comes with Spark, Databricks 3.5.0 and Redshift 2.3.1, with their default settings. ADBC drivers: the versions in `scripts/drivers.json`. Raw output: `results/macos-arm64/all-engines.txt`.
+
+- **ClickHouse** compresses its answers over HTTP with one thread. The server takes 1.2 s for this result with compression and 0.4 s without. If the address is `localhost`, `127.0.0.1` or `[::1]`, the plugin turns compression off, but the "driver alone" column does not. Through a proxy that limits the speed, the driver alone took:
+
+  | network | compressed (71 MB) | not compressed (112 MB) |
+  |---|---|---|
+  | same computer | 1172 ms | 396 ms |
+  | 1 Gbit/s | 1174 ms | 897 ms |
+  | 200 Mbit/s | 2846 ms | 4484 ms |
+
+  So for other servers compression stays on, where the plugin was slower than JDBC before this change (0.5x on this computer). Text that repeats a lot also loses without compression: 200,000 texts of 512 characters took 325 ms instead of 1639 ms if random, and 344 ms instead of 136 ms if each one repeats the same 32 characters.
+- **Trino** has the same problem: read with a script, the server takes 2.6 s with gzip and 0.9 s without. The driver does not let the plugin change it.
+- **MySQL and MariaDB** send rows, and the driver builds the Arrow columns. MySQL's own client reads this table in 0.7 s and the ADBC driver in 1.5 s. Batches of 8192 rows instead of 1000 save 7 to 10%. The plugin does not use them, because the driver has no limit in bytes and a batch of large BLOBs would take 8 times the memory.
+- **Spark**: the JDBC driver took 8.3 s for 300,000 rows of this table, so about 28 s for 1M. It ran inside the container, because through Docker's network on the Mac it was 5 times slower. The number of rows per request and the authentication made no difference. ADBC uses Spark Connect, which sends Arrow, through Docker's network.
+- **Databricks and Redshift**: most of the time is the network, and it varies: the driver alone was slower than the plugin, which cannot be. So these two show no gain, and Databricks may be a little slower. A test next to the servers would say more.
+- **DataFusion** runs in the same process and hands over its columns without a copy. So the 124 ms are the plugin's own cost for 11M values.
+
+### Processor time per value
+
+`local.bench.ConvertSpeed` converts columns of 8192 values in memory, without a database, and counts processor time, so other work on the computer hardly matters. Best of 400 runs; two runs before and after more types were read straight from the Arrow buffer:
+
+| type | before | after |
+|---|---|---|
+| decimal of 4 bytes | 3.8, 3.9 ns | 2.0, 2.0 ns |
+| decimal of 8 bytes | 3.9, 3.9 ns | 2.3, 2.3 ns |
+| binary | 9.2, 7.3 ns | 3.7, 4.0 ns |
+| UUID | 12.5, 11.5 ns | 6.0, 6.2 ns |
+| time | 9.2, 6.5 ns | 3.4, 3.4 ns |
+| timestamp, New York | 21.7, 19.1 ns | 11.6, 11.0 ns |
+| timestamp, Buenos Aires | 18.1, 16.4 ns | 12.0, 11.2 ns |
+| timestamp, UTC | 9.6, 9.6 ns | 11.7, 11.1 ns |
+
+Integers, text, dates and 16-byte decimals did not change (2 to 6 ns). At these speeds, all 11M values of the table above take around 0.1 s, as DataFusion shows. The rest is the driver and the server, so faster conversion hardly changes the totals.
+
 ## Reproduce
 
 ```

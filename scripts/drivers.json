@@ -1,0 +1,322 @@
+{
+ "flightsql": {
+  "version": "1.13.2",
+  "license": "Apache-2.0",
+  "files": {
+   "macos_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/flightsql/v1.13.2/flightsql_macos_amd64_v1.13.2.tar.gz",
+    "sha256": "80504a1ae75d23bccd244d13a4d77df41a3e67f7fff0b41b53465c5e714615c2"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/flightsql/v1.13.2/flightsql_macos_arm64_v1.13.2.tar.gz",
+    "sha256": "abfde2d66d6b55c1f2501e6d08eedaced750254ce0ddd1865bf7b73cdc6f991e"
+   },
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/flightsql/v1.13.2/flightsql_linux_amd64_v1.13.2.tar.gz",
+    "sha256": "fd59093f9392ffcf760bce4dab4db145eb2fb42535d1a8219e3ad95e52ac1e4b"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/flightsql/v1.13.2/flightsql_linux_arm64_v1.13.2.tar.gz",
+    "sha256": "b5a1da1c652e7e3c7eacbf1be3345368ebd8e9fed5714524f72174bab183524f"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/flightsql/v1.13.2/flightsql_windows_amd64_v1.13.2.tar.gz",
+    "sha256": "29e20257f4c5c0899428629f755164c959fd531bde743ded8a014239a6ae33e3"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/flightsql/v1.13.2/flightsql_windows_arm64_v1.13.2.tar.gz",
+    "sha256": "bbb90c1a4eab1cb7549530ba472718f63ddd8d4218da1e1f3d376b007e202520"
+   }
+  }
+ },
+ "mysql": {
+  "version": "0.9.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/mysql/v0.9.0/mysql_linux_amd64_v0.9.0.tar.gz",
+    "sha256": "c72ba7f7f6ffd924860fcdf0c920fae9b82c05768cad218923abc60842e7f393"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mysql/v0.9.0/mysql_linux_arm64_v0.9.0.tar.gz",
+    "sha256": "1e25d98f9a9a0080f50c84048de13886fc4a436e4bc613e334367277d7d28ada"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mysql/v0.9.0/mysql_macos_arm64_v0.9.0.tar.gz",
+    "sha256": "cbd200dcd1b9639dde924f9c767922869079a396cf020fb4c4b78be4de5118c4"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/mysql/v0.9.0/mysql_windows_amd64_v0.9.0.tar.gz",
+    "sha256": "efa9d6d71fde76dd5f6295b7595d2692616db257010e08cd6506fe2863733098"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mysql/v0.9.0/mysql_windows_arm64_v0.9.0.tar.gz",
+    "sha256": "b0ef94fdeb1c982057256c45f39b6ca3243aa5e36555c853db4772d296992c8c"
+   }
+  }
+ },
+ "postgresql": {
+  "version": "1.13.0",
+  "license": "Apache-2.0",
+  "files": {
+   "macos_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/postgresql/v1.13.0/postgresql_macos_amd64_v1.13.0.tar.gz",
+    "sha256": "2ec4943fb1f83a30ac95e9898f939bb31966a88b2e5dc5921057a9047327eae6"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/postgresql/v1.13.0/postgresql_macos_arm64_v1.13.0.tar.gz",
+    "sha256": "f82e1df6b1adf90757ec2b99539f90077b9ccfb9cd30ed4347a0bf0ce2939be6"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/postgresql/v1.13.0/postgresql_linux_arm64_v1.13.0.tar.gz",
+    "sha256": "b37d469fa87a0ff499bcc7329118321055e65bac09ad2c6e2683c08d7be677ba"
+   },
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/postgresql/v1.13.0/postgresql_linux_amd64_v1.13.0.tar.gz",
+    "sha256": "bc07cd82edb64104b297f3cfc0f93ddfcdabb09bb24569dab115baf82550f2b7"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/postgresql/v1.13.0/postgresql_windows_amd64_v1.13.0.tar.gz",
+    "sha256": "eb64c1954b1fc9cd1e6ad9f71c56d0c68d9fe84f180ae609264cb67a92046ed0"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/postgresql/v1.13.0/postgresql_windows_arm64_v1.13.0.tar.gz",
+    "sha256": "9061668a5b9de847e466fcd0859d7f5750f951936512941ec582002d3f4e8a26"
+   }
+  }
+ },
+ "redshift": {
+  "version": "1.11.0",
+  "license": "LicenseRef-PBL",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/redshift/v1.11.0/redshift_linux_amd64_v1.11.0.tar.gz",
+    "sha256": "78e1e5aabc15bb303036c89dc99f2ecb4c98679e4dfcbe10f7e6b574e388285e"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/redshift/v1.11.0/redshift_linux_arm64_v1.11.0.tar.gz",
+    "sha256": "aeba65723ace8735dd6ea392c83d8c6ea6e7d69f57c9b41d02698b862f616ba3"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/redshift/v1.11.0/redshift_macos_arm64_v1.11.0.tar.gz",
+    "sha256": "95b7f1e537dc3adda0c3d95be32e4414dd71b3613da4172ca73363da605a402c"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/redshift/v1.11.0/redshift_windows_amd64_v1.11.0.tar.gz",
+    "sha256": "2f00a30ad955af4fc2b395c4f02c95c1169201805e7ac5970a67011ccf21ed14"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/redshift/v1.11.0/redshift_windows_arm64_v1.11.0.tar.gz",
+    "sha256": "f801ffb1887ffb02a87fb0afdfdd656aeb0f7188a613dbfa6ffb29ced4cc6d7b"
+   }
+  }
+ },
+ "bigquery": {
+  "version": "1.17.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/bigquery/v1.17.0/bigquery_linux_amd64_v1.17.0.tar.gz",
+    "sha256": "1fb56ef2f6673a7074c19cf12641ddcf6318ba01572c3d320161469336cfb86d"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/bigquery/v1.17.0/bigquery_linux_arm64_v1.17.0.tar.gz",
+    "sha256": "3b4622b04069e4d6877f1b6fa166baf20a4ea40517c301010b8bb43efb1a4a65"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/bigquery/v1.17.0/bigquery_macos_arm64_v1.17.0.tar.gz",
+    "sha256": "32f3b6501bb8ca58c304236bd60f768740c5e4ffa0a3cb439e9dde6aa2d9dc39"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/bigquery/v1.17.0/bigquery_windows_amd64_v1.17.0.tar.gz",
+    "sha256": "a0cb4b0ea932ecd3be08d7eb695d7524a58e0237f9cb1f90f12451434591a4e6"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/bigquery/v1.17.0/bigquery_windows_arm64_v1.17.0.tar.gz",
+    "sha256": "439c9d244ace27a5661a5d1acf6dc4412a1dc7ff105f648d533bcae4abb9a866"
+   }
+  }
+ },
+ "snowflake": {
+  "version": "1.17.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/snowflake/v1.17.0/snowflake_linux_amd64_v1.17.0.tar.gz",
+    "sha256": "34e4c89e4af5d721225961fd2bfb302c725af8d30c6e20116a5f26e857363a20"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/snowflake/v1.17.0/snowflake_linux_arm64_v1.17.0.tar.gz",
+    "sha256": "67b6f951256974615ca2486b0df91f70f1f27f9b0727f4824c2537665352bbd0"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/snowflake/v1.17.0/snowflake_macos_arm64_v1.17.0.tar.gz",
+    "sha256": "ed82cdfd0dcff1d8295a1c838afb144ed7b85fa788b67cdc9668c32ce7d532de"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/snowflake/v1.17.0/snowflake_windows_amd64_v1.17.0.tar.gz",
+    "sha256": "b0e35c15c200c126f55afa25a339d36a06d83eb5b27b488ad3e64943f5d75a76"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/snowflake/v1.17.0/snowflake_windows_arm64_v1.17.0.tar.gz",
+    "sha256": "68f40d315eacac773e515fb64c2f4217cbe86a7f7e71832bf5dfcd24b82c518f"
+   }
+  }
+ },
+ "trino": {
+  "version": "0.9.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/trino/v0.9.0/trino_linux_amd64_v0.9.0.tar.gz",
+    "sha256": "b53b37ca238c4ca785ab3d2147c2c4458e67ea699dcb584b052c2ba71e7d89ea"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/trino/v0.9.0/trino_linux_arm64_v0.9.0.tar.gz",
+    "sha256": "a6c70578e86a364a3489a4a9672b31c4fc1eb880a9701aa726cfcfaec5e64794"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/trino/v0.9.0/trino_macos_arm64_v0.9.0.tar.gz",
+    "sha256": "fb7c06d001ab6338ef21a34db7ac235fe48c8b793c967c86935ab1ea001828e0"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/trino/v0.9.0/trino_windows_amd64_v0.9.0.tar.gz",
+    "sha256": "330661be2d3183a3f09be26ad7464f23671e755dea91785de8abffb31265dc89"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/trino/v0.9.0/trino_windows_arm64_v0.9.0.tar.gz",
+    "sha256": "ed2174f66b236d99927ea97f3282dda1b6be6e990962f3e1974238827cd9b5c5"
+   }
+  }
+ },
+ "databricks": {
+  "version": "0.5.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/databricks/v0.5.0/databricks_linux_amd64_v0.5.0.tar.gz",
+    "sha256": "3db4f798b7018036cadff387b144aec3f26293641bc32e9d4c6f028d3e66547e"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/databricks/v0.5.0/databricks_linux_arm64_v0.5.0.tar.gz",
+    "sha256": "1876dd8886626ab3e577ea0035f7df1a659c329780d5d8c45d5e3f7d4f1c8582"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/databricks/v0.5.0/databricks_macos_arm64_v0.5.0.tar.gz",
+    "sha256": "302a3ad64cc6501ffba4ff53454d28353ecf12c4ed211f90245d5d1bfb110e15"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/databricks/v0.5.0/databricks_windows_amd64_v0.5.0.tar.gz",
+    "sha256": "e57c79354312497346adaed84762acf1b68f5402be8567dc700c821470946205"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/databricks/v0.5.0/databricks_windows_arm64_v0.5.0.tar.gz",
+    "sha256": "490a52d4e9820b7e51f05decf64443f89cbffa548a3bf3385618a3e2cb16593a"
+   }
+  }
+ },
+ "clickhouse": {
+  "version": "0.1.2",
+  "license": "MIT OR Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/clickhouse/v0.1.2/clickhouse_linux_amd64_v0.1.2.tar.gz",
+    "sha256": "852d0213d666796cdf1179f997df4c7a3580ce088e67842cd742f041add26ebe"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/clickhouse/v0.1.2/clickhouse_linux_arm64_v0.1.2.tar.gz",
+    "sha256": "e71dede2c411e24b115d2f073bfe9ee26827ecde58ba24c128bff0b7c460ba66"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/clickhouse/v0.1.2/clickhouse_macos_arm64_v0.1.2.tar.gz",
+    "sha256": "3dabe6fec5d4ded9dcda85ed72ce6cd264c41bce437b36c6e15a945e3a1e84f6"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/clickhouse/v0.1.2/clickhouse_windows_amd64_v0.1.2.tar.gz",
+    "sha256": "3c309b35f6a08351a6c1ed2185cff949c1b95d7a7978f694fb82a1313d8e20b5"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/clickhouse/v0.1.2/clickhouse_windows_arm64_v0.1.2.tar.gz",
+    "sha256": "8fa10d81033930d39d206cd8e9f034389434fa5686099520730b2b7cb578511d"
+   }
+  }
+ },
+ "datafusion": {
+  "version": "0.30.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/datafusion/v0.30.0/datafusion_linux_amd64_v0.30.0.tar.gz",
+    "sha256": "e6d884a7d6ff43dedb4deb9f70fd94b0cff0ca59e6e6ab308a61879f66e8100a"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/datafusion/v0.30.0/datafusion_linux_arm64_v0.30.0.tar.gz",
+    "sha256": "caeacc3404742f81a2842bfe0d094fe575bd3a5c833961dab98a732463cd4c37"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/datafusion/v0.30.0/datafusion_macos_arm64_v0.30.0.tar.gz",
+    "sha256": "3799ab2a8c9fa1a3c2e3eb4d9ca530caccb9e1514bb5afc5b8ca0a9cd570ec02"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/datafusion/v0.30.0/datafusion_windows_amd64_v0.30.0.tar.gz",
+    "sha256": "b17a14d141a8fc81f745c1b6e76676f9a3aa7ef2cbfd647419ea8f2d84317d30"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/datafusion/v0.30.0/datafusion_windows_arm64_v0.30.0.tar.gz",
+    "sha256": "3dcf886b3677d9b6e37a16da3ce7853376862aa27f2b5deafdf0442b400f50cf"
+   }
+  }
+ },
+ "spark": {
+  "version": "0.5.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/spark/v0.5.0/spark_linux_amd64_v0.5.0.tar.gz",
+    "sha256": "6eb8e3bfa28423a8d3ee4c10a2d81823b6458e223ac93e87feb38686f3740a6d"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/spark/v0.5.0/spark_linux_arm64_v0.5.0.tar.gz",
+    "sha256": "dcde887c15ba1c347ab7561e007cd32a49a606ec0dd25c4b8d14be85c799a82d"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/spark/v0.5.0/spark_macos_arm64_v0.5.0.tar.gz",
+    "sha256": "a0eabd5211da2aaf53100d9e0be2db4a20ef3da8316d839c939d557cc643aa79"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/spark/v0.5.0/spark_windows_amd64_v0.5.0.tar.gz",
+    "sha256": "ff403d27ee73f92199b678018c29fbb17288f5caf6f30ae5786b8222878f2ae1"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/spark/v0.5.0/spark_windows_arm64_v0.5.0.tar.gz",
+    "sha256": "61eaad7fe7a63db0c5bc002d9de29293fb7e62a4e87d7c8fac405d66db8ad71b"
+   }
+  }
+ },
+ "mariadb": {
+  "version": "0.2.0",
+  "license": "Apache-2.0",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/mariadb/v0.2.0/mariadb_linux_amd64_v0.2.0.tar.gz",
+    "sha256": "953fc37eb2de91136b2ae0c52d626df48d792de9f2627694be39e280545c1b1d"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mariadb/v0.2.0/mariadb_linux_arm64_v0.2.0.tar.gz",
+    "sha256": "fdf28d3c90f7e4031cd533362510a732f33a14f76fe66e8fe585bbeafc7f7365"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mariadb/v0.2.0/mariadb_macos_arm64_v0.2.0.tar.gz",
+    "sha256": "08988c1dc34a966bf6af04895db7f7c7a76da5873576547084efb70a3d826c38"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/mariadb/v0.2.0/mariadb_windows_amd64_v0.2.0.tar.gz",
+    "sha256": "874a881103fe1f078beb32a26725d6447f56c6ef4d0621b528e4e31fed50f460"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mariadb/v0.2.0/mariadb_windows_arm64_v0.2.0.tar.gz",
+    "sha256": "560f5c4dfc1c672297dd49c61e90b179d297fa9cdeab702d5bee4600a3fa3188"
+   }
+  }
+ }
+}

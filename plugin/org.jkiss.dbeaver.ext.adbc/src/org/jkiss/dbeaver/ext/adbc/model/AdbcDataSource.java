@@ -67,6 +67,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private static final Pattern REDSHIFT_URI = Pattern.compile("redshift://", Pattern.CASE_INSENSITIVE);
     private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
     private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
+    private static final Pattern BIGQUERY_URI = Pattern.compile("bigquery://");
+    private static final Pattern BIGQUERY_DATASET = Pattern.compile("[?&]DatasetId=[^&]");
     private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
     private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
     // Other parameters than these have no option of the same name
@@ -164,6 +166,11 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             dialect = new AdbcBackslashDialect("Snowflake");
             // With nanoseconds, the default, years before 1677 and after 2262 silently become other dates
             options.putIfAbsent("adbc.snowflake.sql.client_option.max_timestamp_precision", "microseconds");
+        } else if (BIGQUERY_URI.matcher(database).lookingAt()) {
+            database = addBigQueryDataset(database); // the login is in the URI or on the computer, not a user and password
+            dialect = new AdbcDatabricksDialect("BigQuery");
+            // Small results come with the answer, in about 0.5 s instead of 2 to 3. For others BigQuery creates a job, as without it
+            options.putIfAbsent("bigquery.query.job_creation_mode", "optional");
         } else {
             if (!user.isEmpty()) {
                 options.put("username", user);
@@ -225,6 +232,18 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             result.append(separator).append("password=").append(encode(password));
         }
         return result.toString();
+    }
+
+    /**
+     * The BigQuery driver sends the dataset for table names without one with every query, and BigQuery refuses an empty one.
+     * The dataset does not have to exist. With this one, the error for such a name says what is missing.
+     */
+    @NotNull
+    static String addBigQueryDataset(@NotNull String uri) {
+        if (BIGQUERY_DATASET.matcher(uri).find()) {
+            return uri;
+        }
+        return uri + (uri.indexOf('?') < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "DatasetId=no_default_dataset";
     }
 
     /**
@@ -305,7 +324,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     /** True if a row limit goes at the end of the query. */
     boolean isLimitAppended() {
         return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark()
-            || connection.isGizmoSQL());
+            || connection.isGizmoSQL() || connection.isBigQuery());
     }
 
     boolean isTrino() {

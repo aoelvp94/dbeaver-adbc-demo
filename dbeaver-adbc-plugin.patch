@@ -364,10 +364,10 @@ index 0000000..28ecac3
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
 new file mode 100644
-index 0000000..a3b24be
+index 0000000..e0db9d2
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,213 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
@@ -517,6 +517,19 @@ index 0000000..a3b24be
 +                    categories="sql,analytic">
 +                    <parameter name="adbc.driver" value="spark"/>
 +                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_bigquery"
++                    label="BigQuery (ADBC)"
++                    description="Google BigQuery through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="bigquery:///project-id"
++                    customDriverLoader="true"
++                    anonymous="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="bigquery"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                    <parameter name="adbc.login-hint" value="Uses this computer's Google login (gcloud auth application-default login). For a service account, set OAuthType=1 and AuthCredentials (the path of the key file) in the URI."/>
 +                </driver>
 +                <driver
 +                    id="adbc_snowflake"
@@ -726,10 +739,10 @@ index 0000000..c912143
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..cfce87a
+index 0000000..6de7e28
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,510 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -772,6 +785,7 @@ index 0000000..cfce87a
 +import java.util.List;
 +import java.util.Map;
 +import java.util.UUID;
++import java.util.regex.Pattern;
 +
 +/**
 + * Owns the allocator, database and connection handles of one native ADBC driver instance.
@@ -807,6 +821,12 @@ index 0000000..cfce87a
 +    // JSON and other types without an Arrow type as text. Older servers do not know the setting
 +    private static final TypedKey<String> CLICKHOUSE_OTHER_TYPES =
 +        new TypedKey<>("clickhouse.setting.output_format_arrow_unsupported_types", String.class);
++    // The server compresses results with one thread, which takes longer than sending them within the same computer
++    private static final String HTTP_COMPRESSION = "enable_http_compression";
++    private static final TypedKey<String> CLICKHOUSE_COMPRESSION =
++        new TypedKey<>("clickhouse.setting." + HTTP_COMPRESSION, String.class);
++    private static final Pattern LOCAL_URI =
++        Pattern.compile("[a-z]+://([^/?#]*@)?(localhost|127\\.0\\.0\\.1|\\[::1])(:\\d+)?([/?#].*)?", Pattern.CASE_INSENSITIVE);
 +
 +    // The driver collects this much of a COPY before it returns the first rows. The default of 16 MB takes long on a network
 +    private static final TypedKey<String> POSTGRESQL_BATCH_BYTES =
@@ -824,6 +844,7 @@ index 0000000..cfce87a
 +    private final TypedKey<String> zeroDates;
 +    private final boolean clickHouse;
 +    private boolean clickHouseText;
++    private boolean compressed = true;
 +    private ZoneId clickHouseZone = ZoneOffset.UTC;
 +    private String productName;
 +    private String productVersion;
@@ -858,6 +879,7 @@ index 0000000..cfce87a
 +            AdbcNativeConnection result = new AdbcNativeConnection(allocator, database, database.connect());
 +            try {
 +                if (result.clickHouse) {
++                    result.compressed = isCompressed(options);
 +                    result.readClickHouseInfo();
 +                } else {
 +                    result.readInfo();
@@ -876,6 +898,13 @@ index 0000000..cfce87a
 +            allocator.close();
 +            throw e;
 +        }
++    }
++
++    /** False if the ClickHouse server is on this computer, unless the connection says something about compression. */
++    static boolean isCompressed(Map<String, String> options) {
++        String uri = options.getOrDefault("uri", "");
++        return uri.contains(HTTP_COMPRESSION) || options.containsKey(CLICKHOUSE_COMPRESSION.getKey())
++            || !LOCAL_URI.matcher(uri).matches();
 +    }
 +
 +    public BufferAllocator getAllocator() {
@@ -918,6 +947,10 @@ index 0000000..cfce87a
 +    /** True for GizmoSQL, through the Flight SQL driver. Other work in the session ends an open result with an error. */
 +    public boolean isGizmoSQL() {
 +        return "gizmosql".equals(productName);
++    }
++
++    public boolean isBigQuery() {
++        return "BigQuery".equals(productName);
 +    }
 +
 +    public boolean isSnowflake() {
@@ -1038,6 +1071,9 @@ index 0000000..cfce87a
 +                } else if (clickHouse) {
 +                    statement.setOption(CLICKHOUSE_SESSION, newId());
 +                    statement.setOption(CLICKHOUSE_QUERY, queryId);
++                    if (!compressed) {
++                        statement.setOption(CLICKHOUSE_COMPRESSION, "0");
++                    }
 +                    if (clickHouseText) {
 +                        statement.setOption(CLICKHOUSE_OTHER_TYPES, "text");
 +                    }
@@ -1399,10 +1435,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..046d42b
+index 0000000..61410e4
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,631 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1528,7 +1564,9 @@ index 0000000..046d42b
 +
 +    private static boolean readFixedWidth(FieldVector vector, int firstRow, int rowCount, Object[] out) {
 +        int width;
-+        if (vector instanceof BigIntVector || vector instanceof Float8Vector) {
++        if (vector.getField().getType() instanceof ArrowType.Decimal) {
++            return false; // see ShortDecimals
++        } else if (vector instanceof BigIntVector || vector instanceof Float8Vector) {
 +            width = 8;
 +        } else if (vector instanceof IntVector || vector instanceof Float4Vector) {
 +            width = 4;
@@ -1586,12 +1624,19 @@ index 0000000..046d42b
 +            return readTexts(v, firstRow, rowCount, out);
 +        } else if (vector instanceof BitVector v) {
 +            return readBooleans(v, firstRow, rowCount, out);
-+        } else if (vector instanceof DecimalVector v) {
-+            return readDecimals(v, firstRow, rowCount, out);
++        } else if (vector.getField().getType() instanceof ArrowType.Decimal type && type.getBitWidth() <= 128) {
++            return readDecimals(vector, type, firstRow, rowCount, out);
 +        } else if (vector instanceof DateDayVector v) {
 +            return readDates(v, firstRow, rowCount, out);
 +        } else if (vector instanceof TimeStampVector v) {
 +            return readTimestamps(v, firstRow, rowCount, out);
++        } else if (vector instanceof TimeSecVector || vector instanceof TimeMilliVector
++            || vector instanceof TimeMicroVector || vector instanceof TimeNanoVector) {
++            return readTimes(vector, firstRow, rowCount, out);
++        } else if (vector instanceof VarBinaryVector v && !isMySQLBit(v.getField()) && PostgresTypes.textType(v.getField()) == null) {
++            return readBinaries(v, firstRow, rowCount, out);
++        } else if (vector instanceof FixedSizeBinaryVector v && isUuid(v.getField())) {
++            return readUuids(v, firstRow, rowCount, out);
 +        }
 +        return false;
 +    }
@@ -1638,21 +1683,93 @@ index 0000000..046d42b
 +        return true;
 +    }
 +
-+    /** Most values fit in 64 bits, which needs no BigInteger. */
-+    private static boolean readDecimals(DecimalVector vector, int firstRow, int rowCount, Object[] out) {
++    private static boolean readBinaries(VarBinaryVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowBuf offsets = vector.getOffsetBuffer();
 +        ArrowBuf data = vector.getDataBuffer();
-+        if (((ArrowType.Decimal) vector.getField().getType()).getBitWidth() != 128
-+            || data.capacity() < ((long) firstRow + rowCount) * 16) {
++        if (offsets.capacity() < ((long) firstRow + rowCount + 1) * 4) {
++            return false;
++        }
++        long address = offsets.memoryAddress() + 4L * firstRow;
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        for (int row = 0; row < rowCount; row++) {
++            if (!nullable || !vector.isNull(firstRow + row)) {
++                int start = MemoryUtil.getInt(address + 4L * row);
++                byte[] value = new byte[MemoryUtil.getInt(address + 4L * row + 4) - start];
++                data.getBytes(start, value);
++                out[row] = value;
++            }
++        }
++        return true;
++    }
++
++    private static boolean readUuids(FixedSizeBinaryVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowBuf data = vector.getDataBuffer();
++        if (data.capacity() < ((long) firstRow + rowCount) * 16) {
 +            return false;
 +        }
 +        long address = data.memoryAddress() + 16L * firstRow;
-+        int scale = vector.getScale();
 +        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        for (int row = 0; row < rowCount; row++) {
++            if (!nullable || !vector.isNull(firstRow + row)) {
++                out[row] = new UUID(
++                    Long.reverseBytes(MemoryUtil.getLong(address + 16L * row)),
++                    Long.reverseBytes(MemoryUtil.getLong(address + 16L * row + 8))).toString();
++            }
++        }
++        return true;
++    }
++
++    private static boolean readTimes(FieldVector vector, int firstRow, int rowCount, Object[] out) {
++        ArrowType.Time type = (ArrowType.Time) vector.getField().getType();
++        int width = type.getBitWidth() / 8;
++        ArrowBuf data = vector.getDataBuffer();
++        if (data.capacity() < ((long) firstRow + rowCount) * width) {
++            return false;
++        }
++        long nanos = 1_000_000_000L / perSecond(type.getUnit());
++        long address = data.memoryAddress() + (long) firstRow * width;
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        for (int row = 0; row < rowCount; row++) {
++            if (!nullable || !vector.isNull(firstRow + row)) {
++                out[row] = time(nanos * (width == 4 ? MemoryUtil.getInt(address + 4L * row) : MemoryUtil.getLong(address + 8L * row)));
++            }
++        }
++        return true;
++    }
++
++    private static long perSecond(TimeUnit unit) {
++        return switch (unit) {
++            case SECOND -> 1L;
++            case MILLISECOND -> 1_000L;
++            case MICROSECOND -> 1_000_000L;
++            case NANOSECOND -> 1_000_000_000L;
++        };
++    }
++
++    /** Most values fit in 64 bits, which needs no BigInteger. Some drivers send only 4 or 8 bytes, see {@link ShortDecimals}. */
++    private static boolean readDecimals(FieldVector vector, ArrowType.Decimal type, int firstRow, int rowCount, Object[] out) {
++        ArrowBuf data = vector.getDataBuffer();
++        int width = type.getBitWidth() / 8;
++        if (data.capacity() < ((long) firstRow + rowCount) * width) {
++            return false;
++        }
++        long address = data.memoryAddress() + (long) firstRow * width;
++        int scale = type.getScale();
++        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        if (width < 16) {
++            for (int row = 0; row < rowCount; row++) {
++                if (!nullable || !vector.isNull(firstRow + row)) {
++                    out[row] = BigDecimal.valueOf(
++                        width == 4 ? MemoryUtil.getInt(address + 4L * row) : MemoryUtil.getLong(address + 8L * row), scale);
++                }
++            }
++            return true;
++        }
 +        for (int row = 0; row < rowCount; row++) {
 +            if (!nullable || !vector.isNull(firstRow + row)) {
 +                long low = MemoryUtil.getLong(address + 16L * row);
 +                long high = MemoryUtil.getLong(address + 16L * row + 8);
-+                out[row] = high == low >> 63 ? BigDecimal.valueOf(low, scale) : vector.getObject(firstRow + row);
++                out[row] = high == low >> 63 ? BigDecimal.valueOf(low, scale) : (BigDecimal) vector.getObject(firstRow + row);
 +            }
 +        }
 +        return true;
@@ -1673,30 +1790,23 @@ index 0000000..046d42b
 +        return true;
 +    }
 +
-+    /** Timestamps without a time zone or in UTC; other zones need their rules for each value. */
 +    private static boolean readTimestamps(TimeStampVector vector, int firstRow, int rowCount, Object[] out) {
 +        ArrowType.Timestamp type = (ArrowType.Timestamp) vector.getField().getType();
 +        ArrowBuf data = vector.getDataBuffer();
-+        boolean utc = type.getTimezone() != null;
-+        if (data.capacity() < ((long) firstRow + rowCount) * 8
-+            || utc && !ZoneOffset.UTC.equals(ZoneId.of(type.getTimezone()).normalized())) {
++        if (data.capacity() < ((long) firstRow + rowCount) * 8) {
 +            return false;
 +        }
-+        long perSecond = switch (type.getUnit()) {
-+            case SECOND -> 1L;
-+            case MILLISECOND -> 1_000L;
-+            case MICROSECOND -> 1_000_000L;
-+            case NANOSECOND -> 1_000_000_000L;
-+        };
++        long perSecond = perSecond(type.getUnit());
 +        int nanos = (int) (1_000_000_000L / perSecond);
 +        long address = data.memoryAddress() + 8L * firstRow;
 +        boolean nullable = hasNulls(vector, firstRow, rowCount);
++        ZoneOffsets offsets = type.getTimezone() == null ? null : new ZoneOffsets(ZoneId.of(type.getTimezone()));
 +        for (int row = 0; row < rowCount; row++) {
 +            if (!nullable || !vector.isNull(firstRow + row)) {
 +                long value = MemoryUtil.getLong(address + 8L * row);
-+                LocalDateTime time = LocalDateTime.ofEpochSecond(
-+                    Math.floorDiv(value, perSecond), (int) Math.floorMod(value, perSecond) * nanos, ZoneOffset.UTC);
-+                out[row] = utc ? OffsetDateTime.of(time, ZoneOffset.UTC) : time;
++                long second = Math.floorDiv(value, perSecond);
++                int nano = (int) Math.floorMod(value, perSecond) * nanos;
++                out[row] = offsets == null ? LocalDateTime.ofEpochSecond(second, nano, ZoneOffset.UTC) : offsets.toDateTime(second, nano);
 +            }
 +        }
 +        return true;
@@ -1710,7 +1820,9 @@ index 0000000..046d42b
 +    }
 +
 +    private static ArrowColumnReader rawReader(FieldVector vector, DictionaryProvider dictionaries) {
-+        if (vector instanceof BitVector v) {
++        if (vector.getField().getType() instanceof ArrowType.Decimal type && type.getBitWidth() <= 128) {
++            return decimalReader(vector, type);
++        } else if (vector instanceof BitVector v) {
 +            return row -> v.get(row) != 0;
 +        } else if (vector instanceof TinyIntVector v) {
 +            return v::get;
@@ -1732,8 +1844,6 @@ index 0000000..046d42b
 +            return v::get;
 +        } else if (vector instanceof Float8Vector v) {
 +            return v::get;
-+        } else if (vector instanceof DecimalVector v) {
-+            return decimalReader(v);
 +        } else if (vector instanceof Decimal256Vector v) {
 +            return v::getObject;
 +        } else if (vector instanceof VarCharVector v) {
@@ -1809,9 +1919,9 @@ index 0000000..046d42b
 +    }
 +
 +    /** Arrow Java reads 16 bytes per value even if the driver sends decimals of 4 or 8 bytes, as the MySQL one does. */
-+    private static ArrowColumnReader decimalReader(DecimalVector v) {
-+        int scale = v.getScale();
-+        return switch (((ArrowType.Decimal) v.getField().getType()).getBitWidth()) {
++    private static ArrowColumnReader decimalReader(FieldVector v, ArrowType.Decimal type) {
++        int scale = type.getScale();
++        return switch (type.getBitWidth()) {
 +            case 32 -> row -> BigDecimal.valueOf(v.getDataBuffer().getInt(4L * row), scale);
 +            case 64 -> row -> BigDecimal.valueOf(v.getDataBuffer().getLong(8L * row), scale);
 +            default -> v::getObject;
@@ -2537,6 +2647,156 @@ index 0000000..71ee991
 +        return value;
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ShortDecimals.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ShortDecimals.java
+new file mode 100644
+index 0000000..6eeed89
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ShortDecimals.java
+@@ -0,0 +1,67 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.vector.BigIntVector;
++import org.apache.arrow.vector.DecimalVector;
++import org.apache.arrow.vector.FieldVector;
++import org.apache.arrow.vector.IntVector;
++import org.apache.arrow.vector.VectorSchemaRoot;
++import org.apache.arrow.vector.types.pojo.ArrowType;
++import org.jkiss.dbeaver.Log;
++
++import java.util.List;
++
++/**
++ * Decimals of 4 or 8 bytes, as the MySQL driver sends them. Arrow Java takes all decimals for 16 bytes
++ * (https://github.com/apache/arrow-java/issues/1228): it finds the buffer of a batch too small and copies it to a larger
++ * one, which fails with 4 bytes and more than 512 rows. A vector of whole numbers of the right size, with the field of the
++ * decimal, takes the buffer as it is. {@link ArrowValues} goes by the field.
++ */
++public final class ShortDecimals {
++
++    private static final Log log = Log.getLog(ShortDecimals.class);
++
++    private ShortDecimals() {
++    }
++
++    /** Replaces the vectors of these columns. Call it before the first batch is loaded. */
++    @SuppressWarnings("unchecked")
++    public static void prepare(VectorSchemaRoot root) {
++        List<FieldVector> vectors = null;
++        for (int i = 0; i < root.getFieldVectors().size(); i++) {
++            FieldVector vector = root.getVector(i);
++            if (vector instanceof DecimalVector && vector.getField().getType() instanceof ArrowType.Decimal type && type.getBitWidth() < 128) {
++                try {
++                    if (vectors == null) {
++                        // The reader makes the vectors from the schema and has no way to choose others
++                        java.lang.reflect.Field list = VectorSchemaRoot.class.getDeclaredField("fieldVectors");
++                        list.setAccessible(true);
++                        vectors = (List<FieldVector>) list.get(root);
++                    }
++                    vectors.set(i, type.getBitWidth() == 32
++                        ? new IntVector(vector.getField(), vector.getAllocator())
++                        : new BigIntVector(vector.getField(), vector.getAllocator()));
++                    vector.close();
++                } catch (ReflectiveOperationException | RuntimeException e) {
++                    log.debug("Cannot replace the vector of a short decimal", e);
++                    return;
++                }
++            }
++        }
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ZoneOffsets.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ZoneOffsets.java
+new file mode 100644
+index 0000000..8dca30c
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ZoneOffsets.java
+@@ -0,0 +1,71 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import java.time.Instant;
++import java.time.LocalDateTime;
++import java.time.OffsetDateTime;
++import java.time.ZoneId;
++import java.time.ZoneOffset;
++import java.time.zone.ZoneOffsetTransition;
++import java.time.zone.ZoneRules;
++
++/**
++ * Converts instants to the time of a zone. Remembers between which seconds the last offset is valid, as looking it up is
++ * slow and the values of a column are often from the same months.
++ */
++final class ZoneOffsets {
++
++    // Finding the two ends takes longer than the offset alone. If it happens this often, the values are too far apart
++    private static final int MAX_SEARCHES = 100;
++
++    private final ZoneRules rules;
++    private int searches;
++    private ZoneOffset offset;
++    // The offset is valid from the first second up to, but not including, the last one
++    private long from;
++    private long to;
++
++    ZoneOffsets(ZoneId zone) {
++        rules = zone.getRules();
++    }
++
++    OffsetDateTime toDateTime(long second, int nano) {
++        if (second < from || second >= to) {
++            find(second);
++        }
++        return OffsetDateTime.of(LocalDateTime.ofEpochSecond(second, nano, offset), offset);
++    }
++
++    private void find(long second) {
++        Instant instant = Instant.ofEpochSecond(second);
++        offset = rules.getOffset(instant);
++        if (rules.isFixedOffset()) {
++            from = Long.MIN_VALUE;
++            to = Long.MAX_VALUE;
++        } else if (searches++ < MAX_SEARCHES) {
++            // One second later, as a transition at this very second counts too
++            ZoneOffsetTransition previous = rules.previousTransition(instant.plusSeconds(1));
++            ZoneOffsetTransition next = rules.nextTransition(instant);
++            from = previous == null ? Long.MIN_VALUE : previous.toEpochSecond();
++            to = next == null ? Long.MAX_VALUE : next.toEpochSecond();
++        } else {
++            from = 0;
++            to = 0;
++        }
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java
 new file mode 100644
 index 0000000..aab5de7
@@ -2768,10 +3028,10 @@ index 0000000..5fbc9ca
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java
 new file mode 100644
-index 0000000..8850852
+index 0000000..9946bfe
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcBatches.java
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,137 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -2797,6 +3057,7 @@ index 0000000..8850852
 +import org.jkiss.code.NotNull;
 +import org.jkiss.dbeaver.Log;
 +import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
++import org.jkiss.dbeaver.ext.adbc.arrow.ShortDecimals;
 +
 +import java.io.IOException;
 +import java.util.ArrayDeque;
@@ -2821,6 +3082,7 @@ index 0000000..8850852
 +    AdbcBatches(@NotNull ArrowReader reader) throws IOException {
 +        this.reader = reader;
 +        this.current = reader.getVectorSchemaRoot();
++        ShortDecimals.prepare(current);
 +    }
 +
 +    @NotNull
@@ -2881,7 +3143,8 @@ index 0000000..8850852
 +    private static VectorSchemaRoot take(@NotNull VectorSchemaRoot root) {
 +        List<FieldVector> vectors = new ArrayList<>();
 +        for (FieldVector vector : root.getFieldVectors()) {
-+            TransferPair transfer = vector.getTransferPair(vector.getAllocator());
++            // With the field: without it, some vectors lose their metadata, which says that 16 bytes are a UUID
++            TransferPair transfer = vector.getTransferPair(vector.getField(), vector.getAllocator());
 +            transfer.transfer();
 +            vectors.add((FieldVector) transfer.getTo());
 +        }
@@ -3389,10 +3652,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..3280d87
+index 0000000..0a0256b
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,804 @@
+@@ -0,0 +1,823 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3462,6 +3725,8 @@ index 0000000..3280d87
 +    private static final Pattern REDSHIFT_URI = Pattern.compile("redshift://", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
 +    private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
++    private static final Pattern BIGQUERY_URI = Pattern.compile("bigquery://");
++    private static final Pattern BIGQUERY_DATASET = Pattern.compile("[?&]DatasetId=[^&]");
 +    private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
 +    private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
 +    // Other parameters than these have no option of the same name
@@ -3559,6 +3824,11 @@ index 0000000..3280d87
 +            dialect = new AdbcBackslashDialect("Snowflake");
 +            // With nanoseconds, the default, years before 1677 and after 2262 silently become other dates
 +            options.putIfAbsent("adbc.snowflake.sql.client_option.max_timestamp_precision", "microseconds");
++        } else if (BIGQUERY_URI.matcher(database).lookingAt()) {
++            database = addBigQueryDataset(database); // the login is in the URI or on the computer, not a user and password
++            dialect = new AdbcDatabricksDialect("BigQuery");
++            // Small results come with the answer, in about 0.5 s instead of 2 to 3. For others BigQuery creates a job, as without it
++            options.putIfAbsent("bigquery.query.job_creation_mode", "optional");
 +        } else {
 +            if (!user.isEmpty()) {
 +                options.put("username", user);
@@ -3620,6 +3890,18 @@ index 0000000..3280d87
 +            result.append(separator).append("password=").append(encode(password));
 +        }
 +        return result.toString();
++    }
++
++    /**
++     * The BigQuery driver sends the dataset for table names without one with every query, and BigQuery refuses an empty one.
++     * The dataset does not have to exist. With this one, the error for such a name says what is missing.
++     */
++    @NotNull
++    static String addBigQueryDataset(@NotNull String uri) {
++        if (BIGQUERY_DATASET.matcher(uri).find()) {
++            return uri;
++        }
++        return uri + (uri.indexOf('?') < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "DatasetId=no_default_dataset";
 +    }
 +
 +    /**
@@ -3700,7 +3982,7 @@ index 0000000..3280d87
 +    /** True if a row limit goes at the end of the query. */
 +    boolean isLimitAppended() {
 +        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark()
-+            || connection.isGizmoSQL());
++            || connection.isGizmoSQL() || connection.isBigQuery());
 +    }
 +
 +    boolean isTrino() {
@@ -4336,7 +4618,7 @@ index 0000000..add9b70
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
 new file mode 100644
-index 0000000..5db28b9
+index 0000000..1353acf
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
 @@ -0,0 +1,104 @@
@@ -4364,7 +4646,7 @@ index 0000000..5db28b9
 +import org.jkiss.utils.ArrayUtils;
 +import org.jkiss.utils.CommonUtils;
 +
-+/** What differs in Databricks and Spark: names in backticks, and strings in single or double quotes with backslash escapes. */
++/** What differs in Databricks, Spark and BigQuery: names in backticks, and strings in single or double quotes with backslash escapes. */
 +public class AdbcDatabricksDialect extends AdbcDialect {
 +
 +    private static final String[][] IDENTIFIER_QUOTES = {{"`", "`"}};
@@ -4446,10 +4728,10 @@ index 0000000..5db28b9
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
 new file mode 100644
-index 0000000..412fdfd
+index 0000000..c49f911
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,81 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -4475,12 +4757,17 @@ index 0000000..412fdfd
 +
 +import java.math.BigDecimal;
 +import java.math.BigInteger;
++import java.time.temporal.Temporal;
++import java.util.regex.Matcher;
 +import java.util.regex.Pattern;
 +
 +public class AdbcDialect extends BasicSQLDialect {
 +
 +    private static final Pattern LITERAL = Pattern.compile(
 +        "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?|true|false", Pattern.CASE_INSENSITIVE);
++
++    // Java leaves out seconds that are zero, and BigQuery does not read such a time
++    private static final Pattern NO_SECONDS = Pattern.compile("((?:.*T)?\\d\\d:\\d\\d)(Z|[+-]\\d\\d:\\d\\d.*)?");
 +
 +    @NotNull
 +    @Override
@@ -4516,6 +4803,12 @@ index 0000000..412fdfd
 +        if (value instanceof CharSequence && attribute.getDataKind() != DBPDataKind.DATETIME
 +            && LITERAL.matcher(strValue).matches()) {
 +            return strValue; // typed in by the user for a number or boolean column
++        }
++        if (value instanceof Temporal) {
++            Matcher time = NO_SECONDS.matcher(strValue);
++            if (time.matches()) {
++                return getQuotedString(time.group(1) + ":00" + (time.group(2) == null ? "" : time.group(2)));
++            }
 +        }
 +        return getQuotedString(strValue);
 +    }
@@ -5134,7 +5427,7 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..01963a8
+index 0000000..8af25fa
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 @@ -0,0 +1,243 @@
@@ -5282,7 +5575,7 @@ index 0000000..01963a8
 +    }
 +
 +    /**
-+     * Adds the row limit at the end of a Redshift, Trino or Spark query. The Redshift driver receives all rows of a result
++     * Adds the row limit at the end of a Redshift, Trino, Spark, GizmoSQL or BigQuery query. The Redshift driver receives all rows of a result
 +     * before it closes it, Spark collects them before it sends the first one, and with Trino the plugin may have to keep the
 +     * rest of a result in memory. They do not promise to keep the order of a subquery, so the query must not become one. A query that may
 +     * already have a limit is returned unchanged.

@@ -116,7 +116,8 @@ public class MySql {
     /** Checks every value while another thread may move the batches. */
     static void values(AdbcDataSource ds) throws Exception {
         try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
-            DBCStatement st = execute(session, "SELECT i, concat('v', i), i / 4, IF(i % 3 = 0, NULL, i) FROM " + NUMBERS + " ORDER BY i LIMIT 50000");
+            DBCStatement st = execute(session, "SELECT i, concat('v', i), i / 4, IF(i % 3 = 0, NULL, i), "
+                + "IF(i % 5 = 0, NULL, CAST(-i / 100 AS DECIMAL(9,2))), CAST(-i / 100 AS DECIMAL(18,2)) FROM " + NUMBERS + " ORDER BY i LIMIT 50000");
             try (DBCResultSet rs = st.openResultSet()) {
                 int row = 0;
                 while (rs.nextRow()) {
@@ -125,6 +126,8 @@ public class MySql {
                     expect(0, ((BigDecimal) rs.getAttributeValue(2)).compareTo(BigDecimal.valueOf(row).divide(BigDecimal.valueOf(4))));
                     expect(row % 3 == 0, rs.getAttributeValue(3) == null);
                     expect((long) row, ((Number) rs.getAttributeValue(0)).longValue());
+                    expect(row % 5 == 0 ? "null" : BigDecimal.valueOf(-row, 2).toString(), String.valueOf(rs.getAttributeValue(4))); // 4 bytes
+                    expect(BigDecimal.valueOf(-row, 2), rs.getAttributeValue(5)); // 8 bytes
                 }
                 expect(50000, row);
             }

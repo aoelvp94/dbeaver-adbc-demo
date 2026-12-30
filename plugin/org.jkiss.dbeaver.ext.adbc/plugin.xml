@@ -149,6 +149,19 @@
                     <parameter name="adbc.database-option" value="uri"/>
                 </driver>
                 <driver
+                    id="adbc_bigquery"
+                    label="BigQuery (ADBC)"
+                    description="Google BigQuery through the ADBC Driver Foundry driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="bigquery:///project-id"
+                    customDriverLoader="true"
+                    anonymous="true"
+                    categories="sql,analytic">
+                    <parameter name="adbc.driver" value="bigquery"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                    <parameter name="adbc.login-hint" value="Uses this computer's Google login (gcloud auth application-default login). For a service account, set OAuthType=1 and AuthCredentials (the path of the key file) in the URI."/>
+                </driver>
+                <driver
                     id="adbc_snowflake"
                     label="Snowflake (ADBC)"
                     description="Snowflake through the ADBC Driver Foundry driver"
