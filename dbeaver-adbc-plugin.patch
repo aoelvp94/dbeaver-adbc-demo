@@ -364,10 +364,10 @@ index 0000000..28ecac3
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
 new file mode 100644
-index 0000000..a3b24be
+index 0000000..e0db9d2
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,213 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
@@ -517,6 +517,19 @@ index 0000000..a3b24be
 +                    categories="sql,analytic">
 +                    <parameter name="adbc.driver" value="spark"/>
 +                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_bigquery"
++                    label="BigQuery (ADBC)"
++                    description="Google BigQuery through the ADBC Driver Foundry driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="bigquery:///project-id"
++                    customDriverLoader="true"
++                    anonymous="true"
++                    categories="sql,analytic">
++                    <parameter name="adbc.driver" value="bigquery"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                    <parameter name="adbc.login-hint" value="Uses this computer's Google login (gcloud auth application-default login). For a service account, set OAuthType=1 and AuthCredentials (the path of the key file) in the URI."/>
 +                </driver>
 +                <driver
 +                    id="adbc_snowflake"
@@ -726,10 +739,10 @@ index 0000000..c912143
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..cfce87a
+index 0000000..b0b777a
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,491 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -918,6 +931,10 @@ index 0000000..cfce87a
 +    /** True for GizmoSQL, through the Flight SQL driver. Other work in the session ends an open result with an error. */
 +    public boolean isGizmoSQL() {
 +        return "gizmosql".equals(productName);
++    }
++
++    public boolean isBigQuery() {
++        return "BigQuery".equals(productName);
 +    }
 +
 +    public boolean isSnowflake() {
@@ -3389,10 +3406,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..3280d87
+index 0000000..5cb616c
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,804 @@
+@@ -0,0 +1,821 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3462,6 +3479,8 @@ index 0000000..3280d87
 +    private static final Pattern REDSHIFT_URI = Pattern.compile("redshift://", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern POSTGRESQL_URI = Pattern.compile("postgres(?:ql)?://");
 +    private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
++    private static final Pattern BIGQUERY_URI = Pattern.compile("bigquery://");
++    private static final Pattern BIGQUERY_DATASET = Pattern.compile("[?&]DatasetId=[^&]");
 +    private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
 +    private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
 +    // Other parameters than these have no option of the same name
@@ -3559,6 +3578,9 @@ index 0000000..3280d87
 +            dialect = new AdbcBackslashDialect("Snowflake");
 +            // With nanoseconds, the default, years before 1677 and after 2262 silently become other dates
 +            options.putIfAbsent("adbc.snowflake.sql.client_option.max_timestamp_precision", "microseconds");
++        } else if (BIGQUERY_URI.matcher(database).lookingAt()) {
++            database = addBigQueryDataset(database); // the login is in the URI or on the computer, not a user and password
++            dialect = new AdbcDatabricksDialect("BigQuery");
 +        } else {
 +            if (!user.isEmpty()) {
 +                options.put("username", user);
@@ -3620,6 +3642,18 @@ index 0000000..3280d87
 +            result.append(separator).append("password=").append(encode(password));
 +        }
 +        return result.toString();
++    }
++
++    /**
++     * The BigQuery driver sends the dataset for table names without one with every query, and BigQuery refuses an empty one.
++     * The dataset does not have to exist. With this one, the error for such a name says what is missing.
++     */
++    @NotNull
++    static String addBigQueryDataset(@NotNull String uri) {
++        if (BIGQUERY_DATASET.matcher(uri).find()) {
++            return uri;
++        }
++        return uri + (uri.indexOf('?') < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "DatasetId=no_default_dataset";
 +    }
 +
 +    /**
@@ -3700,7 +3734,7 @@ index 0000000..3280d87
 +    /** True if a row limit goes at the end of the query. */
 +    boolean isLimitAppended() {
 +        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark()
-+            || connection.isGizmoSQL());
++            || connection.isGizmoSQL() || connection.isBigQuery());
 +    }
 +
 +    boolean isTrino() {
@@ -4336,7 +4370,7 @@ index 0000000..add9b70
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
 new file mode 100644
-index 0000000..5db28b9
+index 0000000..1353acf
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDatabricksDialect.java
 @@ -0,0 +1,104 @@
@@ -4364,7 +4398,7 @@ index 0000000..5db28b9
 +import org.jkiss.utils.ArrayUtils;
 +import org.jkiss.utils.CommonUtils;
 +
-+/** What differs in Databricks and Spark: names in backticks, and strings in single or double quotes with backslash escapes. */
++/** What differs in Databricks, Spark and BigQuery: names in backticks, and strings in single or double quotes with backslash escapes. */
 +public class AdbcDatabricksDialect extends AdbcDialect {
 +
 +    private static final String[][] IDENTIFIER_QUOTES = {{"`", "`"}};
@@ -4446,10 +4480,10 @@ index 0000000..5db28b9
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
 new file mode 100644
-index 0000000..412fdfd
+index 0000000..c49f911
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDialect.java
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,81 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -4475,12 +4509,17 @@ index 0000000..412fdfd
 +
 +import java.math.BigDecimal;
 +import java.math.BigInteger;
++import java.time.temporal.Temporal;
++import java.util.regex.Matcher;
 +import java.util.regex.Pattern;
 +
 +public class AdbcDialect extends BasicSQLDialect {
 +
 +    private static final Pattern LITERAL = Pattern.compile(
 +        "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?|true|false", Pattern.CASE_INSENSITIVE);
++
++    // Java leaves out seconds that are zero, and BigQuery does not read such a time
++    private static final Pattern NO_SECONDS = Pattern.compile("((?:.*T)?\\d\\d:\\d\\d)(Z|[+-]\\d\\d:\\d\\d.*)?");
 +
 +    @NotNull
 +    @Override
@@ -4516,6 +4555,12 @@ index 0000000..412fdfd
 +        if (value instanceof CharSequence && attribute.getDataKind() != DBPDataKind.DATETIME
 +            && LITERAL.matcher(strValue).matches()) {
 +            return strValue; // typed in by the user for a number or boolean column
++        }
++        if (value instanceof Temporal) {
++            Matcher time = NO_SECONDS.matcher(strValue);
++            if (time.matches()) {
++                return getQuotedString(time.group(1) + ":00" + (time.group(2) == null ? "" : time.group(2)));
++            }
 +        }
 +        return getQuotedString(strValue);
 +    }
@@ -5134,7 +5179,7 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..01963a8
+index 0000000..8af25fa
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 @@ -0,0 +1,243 @@
@@ -5282,7 +5327,7 @@ index 0000000..01963a8
 +    }
 +
 +    /**
-+     * Adds the row limit at the end of a Redshift, Trino or Spark query. The Redshift driver receives all rows of a result
++     * Adds the row limit at the end of a Redshift, Trino, Spark, GizmoSQL or BigQuery query. The Redshift driver receives all rows of a result
 +     * before it closes it, Spark collects them before it sends the first one, and with Trino the plugin may have to keep the
 +     * rest of a result in memory. They do not promise to keep the order of a subquery, so the query must not become one. A query that may
 +     * already have a limit is returned unchanged.

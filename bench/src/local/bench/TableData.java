@@ -26,7 +26,7 @@ public class TableData {
      * lost its offset and 24:00 is not a Java time. SQLite has no literal for infinity, and its driver cannot read a
      * column that changes type after the first rows. Trino compares a CHAR with a string only if the length is the same. PostgreSQL does not compare json and xml values,
      * nor MySQL json ones, and Redshift a SUPER with a string,
-     * nor Snowflake its semi-structured types. The MySQL driver cannot read a TIME below 0 or above 24 hours.
+     * nor Snowflake its semi-structured types, nor BigQuery a GEOGRAPHY. The MySQL driver cannot read a TIME below 0 or above 24 hours.
      */
     static final Set<String> KNOWN = Set.of("parity.iv", "t_interval.v", "t_date_infinity.v", "t_timestamp_infinity.v",
         "t_timetz.v", "t_time_24.v", "t_real_edges.v", "t_mixed_late", "types.iv", "types.j", "types.x",

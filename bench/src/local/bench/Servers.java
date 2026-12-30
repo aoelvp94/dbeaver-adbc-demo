@@ -11,8 +11,8 @@ import java.util.concurrent.TimeUnit;
 import static local.bench.Concurrency.*;
 
 /**
- * Checks for ClickHouse, DataFusion, Trino, Spark, Snowflake and Flight SQL (GizmoSQL). Usage:
- * Servers clickhouse|datafusion|trino|spark|snowflake|gizmosql driverLibrary uri
+ * Checks for ClickHouse, DataFusion, Trino, Spark, BigQuery, Snowflake and Flight SQL (GizmoSQL). Usage:
+ * Servers clickhouse|datafusion|trino|spark|bigquery|snowflake|gizmosql driverLibrary uri
  * (an empty URI for DataFusion). The user name and password can be in DBUSER and DBPASS. Creates nothing in the database.
  * Exits with status 1 if any check fails.
  */
@@ -29,6 +29,8 @@ public class Servers {
     static final Map<String, Database> DATABASES = Map.of(
         "clickhouse", new Database("ClickHouse", "(SELECT number + 1 AS i FROM numbers(%s))",
             "SELECT count() FROM numbers(3000000) a, numbers(300000) b WHERE (a.number * b.number) % 7 = 3", true),
+        "bigquery", new Database("BigQuery", "(SELECT i FROM UNNEST(GENERATE_ARRAY(1, %s)) AS i)",
+            "SELECT count(*) FROM UNNEST(GENERATE_ARRAY(1, 1000000)) AS a, UNNEST(GENERATE_ARRAY(1, 300000)) AS b WHERE MOD(a * b, 7) = 3", true),
         "snowflake", new Database("Snowflake", "(SELECT ROW_NUMBER() OVER (ORDER BY 1) AS i FROM TABLE(GENERATOR(ROWCOUNT => %s)))",
             "SELECT count(*) FROM (SELECT SEQ8() AS a FROM TABLE(GENERATOR(ROWCOUNT => 3000000))) x, (SELECT SEQ8() AS b FROM TABLE(GENERATOR(ROWCOUNT => 300000))) y WHERE MOD(x.a * y.b, 7) = 3", true),
         "gizmosql", new Database("gizmosql", "(SELECT range AS i FROM range(1, %s + 1))",

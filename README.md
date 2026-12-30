@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_bigquery`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -75,6 +75,7 @@ In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
 - Databricks: the address of a SQL warehouse and the driver library; sign in with the browser or a token (see [Databricks](#databricks)).
 - Redshift: the endpoint, the user and password, and the driver library (see [Redshift](#redshift)).
 - ClickHouse, Trino, Spark and DataFusion: see [below](#clickhouse-trino-spark-and-datafusion).
+- BigQuery: the project ID, with the Google login of your computer (see [BigQuery](#bigquery)).
 - Snowflake: the account, and a user with a key pair or password (see [Snowflake](#snowflake)).
 - Flight SQL: the server address, user and password (see [Flight SQL](#flight-sql)).
 - Custom: the database URI, the driver library or the name of an installed driver, and the user and password. The driver's entrypoint and the name of the option that takes the URI are optional.
@@ -183,6 +184,19 @@ DataFusion starts empty. To read a file, run for example `SELECT * FROM '/path/t
 `local.bench.Servers clickhouse|trino|spark|datafusion <driver library> <uri>` checks this. `bench/clickhouse.sql`, `trino.sql`, `spark.sql` and `datafusion.sql` have tables for `local.bench.TableData server <driver library> <uri>`. The speed has not been measured.
 
 chDB is not in the list: its driver (26.12.0) crashed the whole Java process, which would close DBeaver.
+
+### BigQuery
+
+Choose BigQuery and use `bigquery:///<project ID>`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/bigquery/) (Apache 2.0). Tested with driver 1.17.0 on macOS arm64.
+
+It signs in with your computer's Google login, from `gcloud auth application-default login`. For a service account, add `?OAuthType=1&AuthCredentials=<path of the key file>` to the URI; this was not tested.
+
+- The driver sends a default dataset with every query, and BigQuery refuses an empty one. Without `DatasetId` in the URI, the plugin sends `no_default_dataset`, so tables need their dataset in the query: `SELECT * FROM my_dataset.my_table`. With `?DatasetId=my_dataset` they do not.
+- For a page of rows, the plugin adds `LIMIT` to a query that has none. On a query with 5M rows, that halved the time to the first 200. It does not lower the bytes that BigQuery bills.
+- Even `SELECT 1` took 2 to 3 seconds.
+- A NULL array shows as an empty one. `GEOGRAPHY` shows as text and does not work in a filter by value.
+
+`local.bench.Servers bigquery` checks this; `bench/bigquery.sql` has the tables for `local.bench.TableData`. The speed compared with JDBC has not been measured.
 
 ### Snowflake
 

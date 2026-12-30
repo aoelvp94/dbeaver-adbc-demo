@@ -188,6 +188,10 @@ public final class AdbcNativeConnection implements AutoCloseable {
         return "gizmosql".equals(productName);
     }
 
+    public boolean isBigQuery() {
+        return "BigQuery".equals(productName);
+    }
+
     public boolean isSnowflake() {
         return "Snowflake".equals(productName);
     }

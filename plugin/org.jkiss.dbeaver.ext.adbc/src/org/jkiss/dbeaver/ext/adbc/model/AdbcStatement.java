@@ -142,7 +142,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     }
 
     /**
-     * Adds the row limit at the end of a Redshift, Trino or Spark query. The Redshift driver receives all rows of a result
+     * Adds the row limit at the end of a Redshift, Trino, Spark, GizmoSQL or BigQuery query. The Redshift driver receives all rows of a result
      * before it closes it, Spark collects them before it sends the first one, and with Trino the plugin may have to keep the
      * rest of a result in memory. They do not promise to keep the order of a subquery, so the query must not become one. A query that may
      * already have a limit is returned unchanged.

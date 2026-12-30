@@ -22,7 +22,7 @@ import org.jkiss.dbeaver.model.sql.SQLConstants;
 import org.jkiss.utils.ArrayUtils;
 import org.jkiss.utils.CommonUtils;
 
-/** What differs in Databricks and Spark: names in backticks, and strings in single or double quotes with backslash escapes. */
+/** What differs in Databricks, Spark and BigQuery: names in backticks, and strings in single or double quotes with backslash escapes. */
 public class AdbcDatabricksDialect extends AdbcDialect {
 
     private static final String[][] IDENTIFIER_QUOTES = {{"`", "`"}};
