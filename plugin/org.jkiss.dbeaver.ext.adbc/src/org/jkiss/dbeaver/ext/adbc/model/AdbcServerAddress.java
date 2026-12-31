@@ -34,7 +34,7 @@ public record AdbcServerAddress(@NotNull String host, int port) {
         "(?<start>(?<scheme>[A-Za-z][\\w+.-]*)://(?:[^/?#]*@)?)(?<host>\\[[^\\]/?#]+]|[^\\[\\]:/?#@,]+)(?::(?<port>\\d{1,5}))?(?<rest>(?:[/?#].*)?)",
         Pattern.DOTALL);
     private static final Map<String, Integer> DEFAULT_PORTS = Map.of(
-        "postgresql", 5432, "postgres", 5432, "redshift", 5439, "mysql", 3306, "mariadb", 3306, "http", 80, "https", 443);
+        "postgresql", 5432, "postgres", 5432, "redshift", 5439, "mysql", 3306, "mariadb", 3306, "mssql", 1433, "sqlserver", 1433, "http", 80, "https", 443);
 
     /** Returns null if the URI has no single server, or no port and the usual one is not known. */
     @Nullable

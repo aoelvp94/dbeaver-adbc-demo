@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a Data tab with paging, filters, sorting and row counts. In DuckDB, SQLite, PostgreSQL, MySQL and MariaDB it can also [change rows and import data](#edit-and-import-data). Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_bigquery`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a Data tab with paging, filters, sorting and row counts. In DuckDB, SQLite, PostgreSQL, MySQL, MariaDB and SQL Server it can also [change rows and import data](#edit-and-import-data). Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_mssql`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_bigquery`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -73,6 +73,7 @@ In DBeaver, choose Database > New Database Connection > ADBC and pick a driver:
 
 - DuckDB and SQLite: the database file (or `:memory:`) and the driver library, for example `libduckdb.dylib`. Without a library, the ADBC driver manager looks for an installed driver named `duckdb` or `sqlite`.
 - MySQL and MariaDB: the database URI, the user and password, and the driver library (see [MySQL](#mysql)).
+- SQL Server: the database URI, the user and password, and the driver library (see [SQL Server](#sql-server)).
 - Databricks: the address of a SQL warehouse and the driver library; sign in with the browser or a token (see [Databricks](#databricks)).
 - Redshift: the endpoint, the user and password, and the driver library (see [Redshift](#redshift)).
 - ClickHouse, Trino, Spark and DataFusion: see [below](#clickhouse-trino-spark-and-datafusion).
@@ -125,7 +126,25 @@ What the plugin does differently for this driver:
 
 `local.bench.MySql <driver library> <uri>` checks this; `bench/mysql.sql` creates tables for `local.bench.TableData mysql <driver library> <uri>`. Decimals of up to 9 digits need the class `ShortDecimals` for results of more than 512 rows, because of [a gap in Arrow Java](https://github.com/apache/arrow-java/issues/1228). [Speed compared with JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql).
 
-MariaDB has its [own driver](https://docs.adbc-drivers.org/drivers/mariadb/), which behaves the same way and gets the same treatment. Choose MariaDB and use a URI such as `mariadb://host:3306/database`. Tested with driver 0.2.0 on macOS arm64 and MariaDB 11.4, with the same checks. A `TIME` below 0 or from 24 hours on works there.
+MariaDB has its [own driver](https://docs.adbc-drivers.org/drivers/mariadb/), which behaves the same way and gets the same treatment. Choose MariaDB and use a URI such as `mariadb://host:3306/database`. Tested with driver 0.2.0 on macOS arm64 and MariaDB 11.4, with the same checks. A `TIME` below 0 or from 24 hours on works there. The driver returns a `DECIMAL` of more than 38 digits as text, and the plugin makes a number of it. It also leaves out the reference system (SRID) of a spatial value, so a value copied to another table with "Import Data" has none (0).
+
+### SQL Server
+
+Choose SQL Server and use a URI such as `mssql://host:1433?database=database`, with the user and password in the form. The driver is [Columnar's](https://docs.adbc-drivers.org/drivers/mssql/). It is free to use but not open source. Tested with driver 1.9.0 on macOS arm64 and SQL Server 2022 (Developer Edition) in Docker, signing in with a password. Azure SQL, Fabric and signing in with Microsoft Entra ID were not tested.
+
+- When other work started on the connection while a result was open, the driver waited forever. The plugin reads the rest of that result into memory first.
+- `GetTableSchema` fails for a table with a `ROWVERSION` column, and the next query then waits forever. The plugin reads the columns with `SELECT TOP 0` instead.
+- Row limits use `SET ROWCOUNT`, only for statements that change no rows. The Data tab uses `OFFSET ... FETCH`.
+- The driver marks `DATETIME`, `DATETIME2` and `SMALLDATETIME` as UTC, although they have no time zone. The plugin shows them without one, and a `DATETIMEOFFSET` with its own offset. `SQL_VARIANT` values show as text.
+- By default, the driver encrypts only the login. The plugin adds `encrypt=true` to the URI, unless it already has the setting, and does not check the server's certificate, which is what the driver does too. To check it, add `encrypt=true&TrustServerCertificate=false`.
+- Names go in brackets, and text with characters outside ASCII gets the `N` prefix. `GO` separates statements.
+
+Limits of the driver:
+
+- It cuts the last of the seven decimals of a second in `DATETIME2` and `DATETIMEOFFSET`. A filter by such a value finds nothing, and a row cannot be changed if its key has one.
+- A query with a `HIERARCHYID` column fails, and so does the Data tab of its table. `column.ToString()` in the query shows it.
+
+`local.bench.Servers mssql`, `local.bench.TableData mssql` and `local.bench.Edit mssql`, each with `<driver library> <uri>`, check this, with the tables of `bench/mssql.sql`.
 
 ### Databricks
 
@@ -304,14 +323,15 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 
 ## Edit and import data
 
-In DuckDB, SQLite, PostgreSQL, MySQL and MariaDB, tables can be edited in the Data tab and filled with "Import Data". Views stay read-only.
+In DuckDB, SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, tables can be edited in the Data tab and filled with "Import Data". Views stay read-only.
 
-- Edit in the table's own Data tab. The result of a query in the SQL editor is read-only when the query does not name the database and schema of the table.
+- Edit in the table's own Data tab. The result of a query in the SQL editor is read-only when the query does not name the database and schema of the table. ADBC does not tell which table a column comes from, and a temporary table can have the same name as another one.
 - The plugin reads the primary key of the table to find the row to change. Without one, DBeaver asks which columns identify it.
 - Each saved row is a statement of its own, and so is each group of up to 1,000 imported rows. There are no transactions: if one fails, the earlier ones stay.
 - An empty (NULL) value in a new row is left out, so that the column gets its default.
 - Values that the database makes, such as an automatic number, show after a refresh.
-- List, struct and map columns cannot be changed. DuckDB refuses new values for `BIT` and `BIGNUM`, and MariaDB for spatial columns.
+- List, struct and map columns cannot be changed. DuckDB refuses new values for `BIT` and `BIGNUM`, and SQL Server for `ROWVERSION` and `IDENTITY` columns: leave them out of an import.
+- A value written into a SQL Server `SQL_VARIANT` column is stored as text.
 
 `local.bench.Edit` checks this: it changes rows, and copies each column of the test tables into a new table and compares them.
 
@@ -323,9 +343,9 @@ Turn on SSH in the connection settings as for any other database. The URI keeps 
 
 - On Linux, the ADBC library that the plugin bundles needs the `libstdc++` of GCC 13 or later (`GLIBCXX_3.4.31`), as in Ubuntu 24.04 or Debian 13. On Ubuntu 22.04 it does not load, so the plugin cannot connect.
 - An [SSH tunnel](#ssh-tunnel) works only for a URI with one server. The proxy settings do not work, as ADBC drivers do not use them: the connection fails with a message that says so.
-- The SQL of the Data tab uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
-- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, Redshift `SUPER`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.
-- Rows can be changed and imported only in DuckDB, SQLite, PostgreSQL, MySQL and MariaDB. In the other databases the Data tab is read-only and "Import Data" is off.
+- The SQL of the Data tab uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark, brackets for SQL Server) and `LIMIT ... OFFSET` (`OFFSET ... FETCH` for SQL Server), so it does not work with custom drivers for databases that need another syntax.
+- Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, Redshift `SUPER`, SQL Server `TEXT`, `NTEXT`, `XML` and `SQL_VARIANT`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.
+- Rows can be changed and imported only in DuckDB, SQLite, PostgreSQL, MySQL, MariaDB and SQL Server. In the other databases the Data tab is read-only and "Import Data" is off.
 - Databricks views show as tables, because the driver does not tell them apart. "Driver properties" do not work together with a token, as the driver accepts no other options next to a URI.
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
@@ -334,7 +354,7 @@ Turn on SSH in the connection settings as for any other database. The URI keeps 
 - Redshift `GEOMETRY` values show as raw bytes. The tree also lists Redshift's own databases, such as `sys:internal`.
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The PostgreSQL driver returns types without an Arrow equivalent in the server's binary format. The plugin converts `uuid`, `inet`, `cidr`, `macaddr`, `xml`, `bit`, `timetz`, `money` and the built-in range and multirange types (`tstzrange` in UTC). The others, such as `point`, `tsvector`, `jsonpath`, `pg_lsn`, `regclass`, arrays of ranges and your own range types, still show as raw bytes. Casting to `text` in the query shows them correctly.
-- A MySQL `TIME` below 0 or from 24 hours on (such as `-01:30:00`) makes the whole query fail, because the driver cannot convert it. Casting to `char` in the query shows it. MySQL spatial values show as raw bytes.
+- A MySQL `TIME` below 0 or from 24 hours on (such as `-01:30:00`) makes the whole query fail, because the driver cannot convert it. Casting to `char` in the query shows it. MySQL, MariaDB and SQL Server spatial values show as raw bytes.
 - If a SQLite column changes type after the first batch of rows, the result is cut short, because the ADBC driver fixes column types from the first rows. DBeaver shows only the rows read before the error (2,048 of 3,000 in the test table), and a script in the SQL editor also shows a warning that the result is incomplete.
 
 An earlier version of this list said the table editor column list was empty. It is not: the editor loads every column (`screenshots/table-editor.png` reports "11 items" for the 11 columns of `wide_100k`), but under Xvfb the rows were not painted. On a native macOS build the editor shows names, types and positions (`screenshots/table-editor-macos.png`).

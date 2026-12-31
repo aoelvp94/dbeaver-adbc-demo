@@ -47,6 +47,8 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     // Not allowed in a subquery, or several statements. May also match in a string or a name; the query then runs as is
     private static final Pattern NOT_IN_SUBQUERY = Pattern.compile(
         ";|\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SQL_SERVER_CHANGE = Pattern.compile(
+        "\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|FOR\\s+(?:XML|JSON))\\b", Pattern.CASE_INSENSITIVE);
     // Limits that a query may already have, and locks, which come after a limit. May also match in a string or a name
     private static final Pattern HAS_LIMIT = Pattern.compile("\\b(?:LIMIT|TOP|OFFSET|FETCH|FOR)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
@@ -97,7 +99,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     public boolean executeStatement() throws DBCException {
         try {
             return getSession().getDataSource().executeExclusively(this, adbc -> {
-                getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
+                getSession().getDataSource().limitRows(limit <= 0 || getSession().getDataSource().isSqlServer() && !isOnlyRead(query) ? 0 : Math.max(offset, 0) + limit);
                 statement = getSession().getDataSource().createNativeStatement(queryId);
                 copy = !update && limit <= 0 && getSession().getDataSource().isCopyAllowed() && isCopyable(query);
                 if (copy) {
@@ -131,6 +133,11 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
         } catch (Exception e) {
             throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
         }
+    }
+
+    /** False for a statement that may change rows, or whose result is a text made of all rows. May be false for others. */
+    private static boolean isOnlyRead(@NotNull String query) {
+        return SELECT_START.matcher(query).matches() && !SQL_SERVER_CHANGE.matcher(query).find();
     }
 
     /** True if PostgreSQL accepts the query in {@code COPY (...) TO STDOUT}. May be false for some that it accepts. */

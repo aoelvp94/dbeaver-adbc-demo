@@ -12,7 +12,7 @@ import java.util.*;
 import static local.bench.Concurrency.*;
 
 /**
- * Usage: TableData duckdb|sqlite dataDir nativeDir, or TableData postgres|mysql|server driverLibrary
+ * Usage: TableData duckdb|sqlite dataDir nativeDir, or TableData postgres|mysql|mssql|server driverLibrary
  * uri [schema [setup.sql]]. The user name and password can be in DBUSER and DBPASS. Reads every table and view
  * the way the Data tab does: pages, counts, sorting, and a filter on each column by one of its own values. Creates no
  * objects in the database, other than those of setup.sql. Exits with status 1 if any check fails.
@@ -27,13 +27,17 @@ public class TableData {
      * column that changes type after the first rows. Trino compares a CHAR with a string only if the length is the same. PostgreSQL does not compare json and xml values,
      * nor MySQL json ones, and Redshift a SUPER with a string,
      * nor Snowflake its semi-structured types, nor BigQuery a GEOGRAPHY. The MySQL driver cannot read a TIME below 0 or above 24 hours.
+     * SQL Server does not compare text, ntext and xml, nor a sql_variant with text of another type. Its driver cannot read a hierarchyid and
+     * cuts the last of seven decimals of a second.
      */
     static final Set<String> KNOWN = Set.of("parity.iv", "t_interval.v", "t_date_infinity.v", "t_timestamp_infinity.v",
         "t_timetz.v", "t_time_24.v", "t_real_edges.v", "t_mixed_late", "types.iv", "types.j", "types.x",
         "types_all.j", "t_super.v", "time_long", "types_all.c_trino", "types_all.iv", "types_all.im",
+        "t_hierarchyid", "types_all.ms_text", "types_all.ms_ntext", "types_all.ms_xml", "types_all.ms_variant", "types_all.ms_d7", "types_all.ms_o7",
         "types_all.s_variant", "types_all.s_array", "types_all.s_object", "types_all.s_geography");
-    /** MySQL databases of the server itself. */
-    static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema", "system", Edit.HOME);
+    /** Databases of the server itself. */
+    static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema", "system",
+        "master", "msdb", "model", "tempdb", Edit.HOME);
     static int tables, filters;
 
     record Page(List<DBCAttributeMetaData> columns, List<Object[]> rows, String sql) {
@@ -41,7 +45,7 @@ public class TableData {
 
     public static void main(String[] args) throws Exception {
         AdbcDataSource ds;
-        if (Set.of("postgres", "mysql", "server").contains(args[0])) {
+        if (Set.of("postgres", "mysql", "mssql", "server").contains(args[0])) {
             ds = DBeaverHarness.open(DBeaverHarness.params(args[1], null, "uri"), args[2]);
         } else {
             Engines e = Engines.of(args[0], Path.of(args[1]), Path.of(args[2]));

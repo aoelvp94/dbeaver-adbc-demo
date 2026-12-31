@@ -13,9 +13,9 @@ import java.util.*;
 import static local.bench.Concurrency.*;
 
 /**
- * Usage: Edit duckdb|sqlite dataDir nativeDir, or Edit postgres|mysql driverLibrary uri [setup.sql]. The user name and
+ * Usage: Edit duckdb|sqlite dataDir nativeDir, or Edit postgres|mysql|mssql driverLibrary uri [setup.sql]. The user name and
  * password can be in DBUSER and DBPASS. Changes rows the way the Data tab and an import do. Creates tables named edit_* and
- * copy_* and drops them at the end, on a server in a schema or database named adbc_edit. MySQL needs the tables of mysql.sql. Exits with status 1 if any check fails.
+ * copy_* and drops them at the end, on a server in a schema or database named adbc_edit. MySQL and SQL Server need the tables of mysql.sql and mssql.sql. Exits with status 1 if any check fails.
  */
 public class Edit {
 
@@ -24,11 +24,11 @@ public class Edit {
      * 24:00 is not a Java time. SQLite's driver cannot read the last two, nor MySQL's a TIME below 0.
      */
     static final Set<String> KNOWN = Set.of("t_bit", "t_bignum", "t_uhugeint", "t_date_infinity", "t_timestamp_infinity", "t_time_24",
-        "t_real_edges", "t_mixed_late", "time_long");
+        "t_real_edges", "t_mixed_late", "time_long", "t_hierarchyid");
     static final int ROWS = 3000;
     /** The schema or database for this check on a server, so that it leaves the test tables as they are. */
     static final String HOME = "adbc_edit";
-    static final String[] TEXTS = {"it's", "back\\slash", "end\\", "\"quoted\"", "line\nbreak\ttab", "a ? b :c $1", "ñandú 🦆", "'; DROP TABLE edit_a; --",
+    static final String[] TEXTS = {"it's", "back\\slash", "end\\", "line\\\nend\\\r\n", "\"quoted\"", "line\nbreak\ttab", "a ? b :c $1", "ñandú 🦆", "'; DROP TABLE edit_a; --",
         "') , ('x", "", " spaces ", "NULL", "1e5", "true", "-- x", "%_"};
 
     record Location(String catalog, String schema) {
@@ -42,19 +42,21 @@ public class Edit {
                 if (!sql.isBlank()) run(ds, sql);
             }
         }
-        if (args[0].equals("mysql")) {
+        boolean databases = args[0].equals("mysql") || args[0].equals("mssql");
+        if (databases) {
             run(ds, "DROP DATABASE IF EXISTS " + HOME);
             run(ds, "CREATE DATABASE " + HOME);
         }
-        String source = args[0].equals("mysql") ? "adbc_types" : HOME;
+        String source = databases ? "adbc_types" : HOME;
         Location home = null;
         List<AdbcTable> originals = new ArrayList<>();
         for (AdbcCatalog c : ds.getCatalogs(DBeaverHarness.MONITOR)) {
-            if (args[0].equals("mysql") && TableData.SYSTEM.contains(c.getName())) continue;
+            if (databases && TableData.SYSTEM.contains(c.getName())) continue;
             for (AdbcSchema s : c.getSchemas(DBeaverHarness.MONITOR)) {
+                if (args[0].equals("mssql") && !s.getName().equals("dbo")) continue;
                 if (s.getName().equals("information_schema") || s.getName().startsWith("pg_") || server && !(source.equals(s.getName()) || source.equals(c.getName()))) continue;
                 for (AdbcTable t : s.getTables(DBeaverHarness.MONITOR)) {
-                    home = new Location(args[0].equals("mysql") ? HOME : c.getName(), s.getName());
+                    home = new Location(databases ? HOME : c.getName(), s.getName());
                     if (t.getEntityType() == DBSEntityType.TABLE && !t.getName().startsWith("sqlite_") && !KNOWN.contains(t.getName())) originals.add(t);
                     if (t.getEntityType() == DBSEntityType.VIEW) {
                         report("view " + t.getName() + " can only be read", !Arrays.asList(t.getSupportedFeatures()).contains(DBSDataManipulator.FEATURE_DATA_UPDATE), "");
@@ -65,16 +67,19 @@ public class Edit {
         String prefix = (home.catalog.isEmpty() ? "" : q(ds, home.catalog) + ".") + (home.schema.isEmpty() ? "" : q(ds, home.schema) + ".");
         List<String> created = new ArrayList<>(List.of("edit_a", "edit_b", "edit_c"));
         created.forEach(name -> quiet(ds, "DROP TABLE IF EXISTS " + prefix + name));
-        run(ds, "CREATE TABLE " + prefix + "edit_a (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(100), n INTEGER DEFAULT 7, d DATE)");
+        String text = args[0].equals("mssql") ? "NVARCHAR(100)" : "VARCHAR(100)"; // its VARCHAR has only the characters of a code page
+        run(ds, "CREATE TABLE " + prefix + "edit_a (id INTEGER NOT NULL PRIMARY KEY, name " + text + ", n INTEGER DEFAULT 7, d DATE)");
         run(ds, "CREATE TABLE " + prefix + "edit_b (a INTEGER NOT NULL, x INTEGER, " + q(ds, "b 'c") + " INTEGER NOT NULL, PRIMARY KEY (a, " + q(ds, "b 'c") + "))");
-        run(ds, "CREATE TABLE " + prefix + "edit_c (id INTEGER, name VARCHAR(100))");
+        run(ds, "CREATE TABLE " + prefix + "edit_c (id INTEGER, name " + text + ")");
         int number = 0;
         Map<String, AdbcTable> copies = new LinkedHashMap<>();
         for (AdbcTable t : originals) {
             String name = "copy_" + number++;
             quiet(ds, "DROP TABLE IF EXISTS " + prefix + name);
             String from = t.getFullyQualifiedName(DBPEvaluationContext.DML);
-            run(ds, "CREATE TABLE " + prefix + name + (server ? args[0].equals("mysql") ? " LIKE " + from : " (LIKE " + from + ")" : " AS SELECT * FROM " + from + " LIMIT 0"));
+            if (args[0].equals("mssql")) {
+                run(ds, "SELECT TOP 0 t.* INTO " + prefix + name + " FROM (SELECT 1 AS one) o LEFT JOIN " + from + " t ON 1 = 0"); // all columns take NULL
+            } else run(ds, "CREATE TABLE " + prefix + name + (server ? args[0].equals("mysql") ? " LIKE " + from : " (LIKE " + from + ")" : " AS SELECT * FROM " + from + " LIMIT 0"));
             created.add(name);
             copies.put(name, t);
         }
@@ -91,14 +96,14 @@ public class Edit {
             changes(again, table(schema, "edit_a"), table(schema, "edit_b"), table(schema, "edit_c"));
             for (Map.Entry<String, AdbcTable> copy : copies.entrySet()) {
                 try {
-                    copy(again, copy.getValue(), table(schema, copy.getKey()));
+                    copy(again, reopen(again, copy.getValue()), table(schema, copy.getKey()));
                 } catch (Throwable e) {
                     report("copy of " + copy.getValue().getName(), false, message(e));
                 }
             }
         } finally {
             created.forEach(name -> quiet(again, "DROP TABLE IF EXISTS " + prefix + name));
-            if (server) quiet(again, args[0].equals("mysql") ? "DROP DATABASE " + HOME : "DROP SCHEMA " + HOME + " CASCADE");
+            if (server) quiet(again, databases ? "DROP DATABASE " + HOME : "DROP SCHEMA " + HOME + " CASCADE");
             again.close();
         }
         System.exit(failed ? 1 : 0);
@@ -185,8 +190,8 @@ public class Edit {
             List<String> bad = new ArrayList<>();
             for (int c = 0; c < columns.length; c++) { // one by one, to find the columns that fail
                 int index = usable.get(c);
+                if (columns[c].getName().equals("ms_rowversion")) continue; // the database writes it
                 if (text && columns[c].getDataKind() == DBPDataKind.BINARY) continue; // shown shortened, and not edited as text
-                if (columns[c].getName().equals("g") && "MariaDB".equals(ds.getInfo().getDatabaseProductName())) continue; // it takes no geometry as bytes
                 run(ds, "DELETE FROM " + to.getFullyQualifiedName(DBPEvaluationContext.DML));
                 List<Object> expected = new ArrayList<>();
                 boolean needsId = c > 0 && all.get(0).isRequired();
@@ -275,6 +280,16 @@ public class Edit {
 
     static AdbcTable table(AdbcSchema schema, String name) throws Exception {
         return schema.getTables(DBeaverHarness.MONITOR).stream().filter(t -> t.getName().equals(name)).findFirst().orElseThrow();
+    }
+
+    /** The same table in another connection. How to read it depends on the database, which a closed one no longer knows. */
+    static AdbcTable reopen(AdbcDataSource ds, AdbcTable t) throws Exception {
+        for (AdbcCatalog c : ds.getCatalogs(DBeaverHarness.MONITOR)) {
+            for (AdbcSchema s : c.getSchemas(DBeaverHarness.MONITOR)) {
+                if (c.getName().equals(t.getParentObject().getParentObject().getName()) && s.getName().equals(t.getParentObject().getName())) return table(s, t.getName());
+            }
+        }
+        throw new IllegalStateException(t.getName() + " is gone");
     }
 
     static String q(AdbcDataSource ds, String name) {

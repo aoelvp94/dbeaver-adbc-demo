@@ -35,6 +35,7 @@ ROOT, BENCH = release.ROOT, release.BENCH
 
 SPARK = ('cd /tmp && export SPARK_NO_DAEMONIZE=1 && exec /opt/spark/sbin/start-connect-server.sh --master "local[2]" --driver-memory 2g '
          '--conf spark.ui.enabled=false --conf spark.sql.warehouse.dir=/tmp/warehouse')
+SQLCMD = '/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -b'
 # Trino takes 80% of the memory for itself, which is too much for a small container
 TRINO = ["/usr/lib/trino/bin/launcher", "run", "--etc-dir", "/etc/trino", "-J-XX:InitialRAMPercentage=50", "-J-XX:MaxRAMPercentage=50"]
 
@@ -58,6 +59,13 @@ LOCAL = {
         ready=["sh", "-c", 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -h127.0.0.1 -uroot -e "SELECT 1"'], uri="mariadb://127.0.0.1:{port}/demo",
         load=("mysql.sql", ["sh", "-c", 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot']),
         checks=[["MySql", "{lib}", "{uri}"], ["TableData", "mysql", "{lib}", "{uri}"], ["Edit", "mysql", "{lib}", "{uri}"]]),
+    # Starting the image accepts Microsoft's terms for it. There is none for ARM
+    "mssql": dict(
+        image="mcr.microsoft.com/mssql/server:2022-latest", port=1433, memory="3g", platform="linux/amd64", licensed=True,
+        env=["ACCEPT_EULA=Y", "MSSQL_PID=Developer", "MSSQL_SA_PASSWORD={p}"], user="sa",
+        ready=["sh", "-c", SQLCMD + ' -Q "SELECT 1"'], uri="mssql://127.0.0.1:{port}?database=adbc_types",
+        load=("mssql.sql", ["sh", "-c", SQLCMD + " -I -f 65001"]),
+        checks=[["Servers", "mssql", "{lib}", "{uri}"], ["TableData", "mssql", "{lib}", "{uri}"], ["Edit", "mssql", "{lib}", "{uri}"]]),
     "clickhouse": dict(
         image="clickhouse/clickhouse-server:26.12", port=8123, memory="2g", env=["CLICKHOUSE_USER=tester", "CLICKHOUSE_PASSWORD={p}"], user="tester",
         ready=["clickhouse-client", "-q", "SELECT 1"], uri="http://127.0.0.1:{port}/",
@@ -158,6 +166,8 @@ def docker(*args, **kwargs):
 def start(name, db, password):
     """Starts the container, waits for the server, creates the tables and returns the port."""
     args = ["run", "-d", "--name", name, "--memory", db["memory"], "-p", f"127.0.0.1::{db['port']}"]
+    if "platform" in db:
+        args += ["--platform", db["platform"]]
     env = {**os.environ}
     for item in db.get("env", []):  # by name, so that the password is not in the list of processes
         key, value = item.format(p=password).split("=", 1)
@@ -218,7 +228,7 @@ def check_engine(engine, args, work, java, program):
     lib = get_driver(engine, work, args.accept_driver_license)
     env = {**os.environ}
     name = f"adbc-check-{engine}-{os.getpid()}"
-    password = secrets.token_hex(12)
+    password = "Aa1" + secrets.token_hex(12)  # SQL Server wants three kinds of characters
     uri = args.uri or ""
     try:
         if "image" in db:
@@ -250,7 +260,7 @@ def check_engine(engine, args, work, java, program):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("engines", nargs="*", metavar="ENGINE", help=", ".join([*LOCAL, *CLOUD]) + ", or local for all of the local ones")
+    parser.add_argument("engines", nargs="*", metavar="ENGINE", help=", ".join([*LOCAL, *CLOUD]) + ", or local for all of the local ones (mssql only with --accept-driver-license)")
     parser.add_argument("--list", action="store_true", help="what each engine needs")
     parser.add_argument("--uri", help="the address, for a cloud engine")
     parser.add_argument("--keep", action="store_true", help="leave the database or the schema adbc_types there")
@@ -261,11 +271,11 @@ def main():
     if args.list or not args.engines:
         print("duckdb, sqlite: scripts/check-release.py")
         for engine, db in LOCAL.items():
-            print(f"{engine}: {'Docker, ' + db['image'] if 'image' in db else 'nothing else'}")
+            print(f"{engine}: {'Docker, ' + db['image'] if 'image' in db else 'nothing else'}{', and --accept-driver-license, as neither its driver nor the database is open source' if 'licensed' in db else ''}")
         for engine, db in CLOUD.items():
             print(f"{engine}: {db['help']}")
         return
-    engines = [e for x in args.engines for e in (LOCAL if x == "local" else [x])]
+    engines = [e for x in args.engines for e in ([n for n in LOCAL if args.accept_driver_license or "licensed" not in LOCAL[n]] if x == "local" else [x])]
     for engine in engines:
         if engine not in LOCAL and engine not in CLOUD:
             parser.error(f"unknown engine {engine}")

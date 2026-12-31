@@ -48,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -64,6 +65,8 @@ class AdbcRowChanges extends ExecuteBatchImpl {
 
     private static final Pattern DIGITS = Pattern.compile("\\d+");
     private static final Pattern UTC_TIME = Pattern.compile("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d[\\d:.]*Z");
+    private static final Pattern NO_SECONDS = Pattern.compile("(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d)(Z|[+-]\\d\\d:\\d\\d)?");
+    private static final Pattern EXPONENT = Pattern.compile("[+-]?\\d+(?:\\.\\d+)?[eE][+-]?\\d{1,2}");
     private static final Pattern INTERVAL = Pattern.compile(
         "P(?:(-?\\d+)Y)?(?:(-?\\d+)M)?(?:(-?\\d+)D)? PT(?:(-?\\d+)H)?(?:(-?\\d+)M)?(?:(-?[\\d.]+)S)?");
     private static final String[] INTERVAL_UNITS = {"years", "months", "days", "hours", "minutes", "seconds"};
@@ -252,7 +255,7 @@ class AdbcRowChanges extends ExecuteBatchImpl {
             }
             if (value instanceof DBDContent content) {
                 try (InputStream stream = content.getContents(session.getProgressMonitor()).getContentStream()) {
-                    return dataSource.getBinaryLiteral(stream.readAllBytes());
+                    return dataSource.getBinaryLiteral(stream.readAllBytes(), attribute.getTypeName());
                 }
             }
         } catch (DBCException e) {
@@ -261,7 +264,7 @@ class AdbcRowChanges extends ExecuteBatchImpl {
             throw new DBCException("Cannot read the value of column '" + attribute.getName() + "'", e);
         }
         if (value instanceof byte[] bytes) { // SQLite has them in any column
-            return dataSource.getBinaryLiteral(bytes);
+            return dataSource.getBinaryLiteral(bytes, attribute.getTypeName());
         }
         if (attribute.getDataKind().isComplex() && !(value instanceof CharSequence)) {
             throw new DBCException("Cannot write the type of column '" + attribute.getName() + "' (" + attribute.getTypeName() + ")");
@@ -288,7 +291,21 @@ class AdbcRowChanges extends ExecuteBatchImpl {
         if (dataSource.isMySQL() && UTC_TIME.matcher(text).matches()) {
             text = text.substring(0, text.length() - 1);
         }
+        if (dataSource.isSqlServer()) {
+            text = sqlServerText(attribute, text);
+        }
         return dialect.getQuotedString("INTERVAL".equals(attribute.getTypeName()) ? intervalText(text) : text);
+    }
+
+    /** SQL Server reads a date with a T only with seconds, which Java leaves out if they are zero, and no exponent for a DECIMAL. */
+    @NotNull
+    private static String sqlServerText(@NotNull DBSAttributeBase attribute, @NotNull String text) {
+        if (attribute.getDataKind() == DBPDataKind.DATETIME) {
+            Matcher time = NO_SECONDS.matcher(text);
+            return time.matches() ? time.group(1) + ":00" + CommonUtils.notEmpty(time.group(2)) : text;
+        }
+        boolean decimal = attribute.getDataKind() == DBPDataKind.NUMERIC && !Set.of("FLOAT", "REAL").contains(attribute.getTypeName());
+        return decimal && EXPONENT.matcher(text).matches() ? new BigDecimal(text).toPlainString() : text;
     }
 
     /** Arrow shows an interval as P1D PT2H. DuckDB reads only the form with words. */
