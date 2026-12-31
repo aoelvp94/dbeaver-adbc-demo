@@ -45,11 +45,13 @@ import org.jkiss.dbeaver.model.struct.DBSObject;
 import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.utils.CommonUtils;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -70,12 +72,15 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private static final Pattern BIGQUERY_URI = Pattern.compile("bigquery://");
     private static final Pattern BIGQUERY_DATASET = Pattern.compile("[?&]DatasetId=[^&]");
     private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
+    private static final Pattern DRIVER_NAME = Pattern.compile("[\\w-]+");
+    private static final Pattern MANIFEST_FOUND = Pattern.compile("^\\s*found .+ but:", Pattern.MULTILINE);
     private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
     // Other parameters than these have no option of the same name
     private static final Pattern DATABRICKS_PARTS = Pattern.compile(
         "databricks://(?<host>[^/:?]+)(?::(?<port>\\d+))?(?<path>/[^?]*)(?:\\?(?<query>(?:catalog|schema)=[^&]*(?:&(?:catalog|schema)=[^&]*)*))?");
     private static final long LOCK_POLL_MS = 100;
     private static final long CANCEL_WAIT_MS = 1000;
+    private static final long CLOSE_WAIT_MS = 5000;
 
     /**
      * Native calls on the shared ADBC connection.
@@ -98,7 +103,12 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private volatile AdbcStatement unfinishedStatement;
     private boolean unfinishedInterrupted;
     private final List<AdbcIsolatedContext> isolatedContexts = new CopyOnWriteArrayList<>();
-    private AdbcNativeConnection connection;
+    // Results whose memory belongs to the connection
+    private final Set<AdbcBatches> openResults = ConcurrentHashMap.newKeySet();
+    // Two threads must not release native objects of the connection at once
+    private final Object releaseLock = new Object();
+    private volatile AdbcNativeConnection connection;
+    private volatile boolean closing;
     private AdbcDataSourceInfo info;
     private volatile List<AdbcCatalog> catalogs;
 
@@ -121,6 +131,24 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             value = CommonUtils.toString(driver.getDriverParameter(name), null);
         }
         return value;
+    }
+
+    /** What to do if the driver is not on this computer, to put before the long message of the driver manager, or an empty text. */
+    @NotNull
+    static String describeMissingDriver(@NotNull String driver, @NotNull String reason) {
+        if (DRIVER_NAME.matcher(driver).matches()) {
+            // The manager lists where it searched if it could not load a driver with this name
+            if (!reason.contains("searched these paths for manifests")) {
+                return "";
+            }
+            boolean found = MANIFEST_FOUND.matcher(reason).find(); // but its library is missing or for another system
+            return "The ADBC driver '" + driver
+                + (found ? "' is installed but could not be loaded. Install it again" : "' is not installed. Install it")
+                + ", for example with \"dbc install " + driver
+                + "\" (https://docs.columnar.tech/dbc/), or choose the library file in the connection settings.\n\n";
+        }
+        File file = new File(driver);
+        return !file.isAbsolute() || file.exists() ? "" : "The ADBC driver library '" + driver + "' does not exist.\n\n";
     }
 
     /** The Redshift driver connects without encryption if the encrypted connection fails, unless the URI has an sslmode. */
@@ -192,7 +220,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             String secret = encode(password);
             boolean exposed = !secret.isEmpty() && reason.contains(secret); // libpq quotes a URI that it can't parse
             throw new DBException(
-                "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
+                describeMissingDriver(driverLib, reason)
+                    + "Can't connect with ADBC driver '" + driverLib + "': " + (exposed ? reason.replace(secret, "***") : reason),
                 exposed ? null : e);
         }
         if (connection.isSparkThrift()) {
@@ -470,7 +499,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
      */
     void closeResult(@NotNull AdbcStatement statement, @NotNull AdbcBatches result) {
         boolean locked = false;
-        boolean single = connection != null && connection.isSingleResult();
+        AdbcNativeConnection adbc = connection;
+        boolean single = adbc != null && adbc.isSingleResult();
         try {
             if (statement.isCancelled() || single) {
                 if (statement.isCancelled()) {
@@ -481,7 +511,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                     locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
                 }
                 boolean copy = locked && statement.isCopy() && unfinishedStatement == statement;
-                if (locked && (connection.isMySQL() || copy) && unfinishedStatement == statement
+                if (locked && (single && adbc.isMySQL() || copy) && unfinishedStatement == statement
                     && !statement.isCancelled() && hasMoreRows(result)) {
                     interrupt(statement);
                 }
@@ -495,11 +525,23 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         }
         try {
             result.close();
+            openResults.remove(result);
         } finally {
             finished(statement);
             if (locked) {
                 connectionLock.unlock();
             }
+        }
+    }
+
+    /** Has the result closed before the connection. Closing the connection frees the memory of its results. */
+    void addResult(@NotNull AdbcBatches result) {
+        openResults.add(result);
+    }
+
+    void closeNativeStatement(@NotNull org.apache.arrow.adbc.core.AdbcStatement statement) throws AdbcException {
+        synchronized (releaseLock) {
+            statement.close();
         }
     }
 
@@ -516,6 +558,19 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             if (monitor.isCanceled()) {
                 throw new DBCException("Cancelled while waiting for the ADBC connection");
             }
+            checkOpen();
+        }
+        try {
+            checkOpen();
+        } catch (DBCException e) {
+            connectionLock.unlock();
+            throw e;
+        }
+    }
+
+    private void checkOpen() throws DBCException {
+        if (closing) {
+            throw new DBCException("ADBC connection is closed");
         }
     }
 
@@ -681,7 +736,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     @Override
     public boolean isConnected() {
-        return connection != null;
+        return connection != null && !closing;
     }
 
     @NotNull
@@ -727,16 +782,70 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     @Override
     public void close() {
         isolatedContexts.forEach(AdbcIsolatedContext::close);
-        if (connection != null) {
-            try {
-                connection.close();
-            } catch (Exception e) {
-                log.debug("Error closing ADBC connection", e);
+        if (connection != null && !closing) {
+            closing = true;
+            if (!closeConnection(CLOSE_WAIT_MS)) {
+                // For example, a query of a driver that cannot cancel. Closing the connection now would crash DBeaver
+                Thread thread = new Thread(() -> closeConnection(Long.MAX_VALUE), "Close ADBC connection");
+                thread.setDaemon(true);
+                thread.start();
             }
-            connection = null;
         }
         catalogs = null;
         QMUtils.getDefaultHandler().handleContextClose(this);
+    }
+
+    /**
+     * Stops the running query and closes the connection after the native call in progress, as other threads may still use
+     * the connection and its results.
+     *
+     * @return false if the call did not end in time
+     */
+    private boolean closeConnection(long waitMs) {
+        long start = System.nanoTime();
+        long lastCancel = 0;
+        boolean locked = false;
+        boolean interrupted = false;
+        while (!locked) {
+            long now = System.nanoTime();
+            if (lastCancel == 0 || now - lastCancel >= TimeUnit.MILLISECONDS.toNanos(CANCEL_WAIT_MS)) {
+                lastCancel = now; // again, as a query that was only about to start does not stop
+                try {
+                    cancelStatements(statement -> true);
+                } catch (AdbcException | RuntimeException e) {
+                    log.debug("Cannot cancel before closing the ADBC connection", e);
+                }
+            }
+            if (TimeUnit.NANOSECONDS.toMillis(now - start) >= waitMs) {
+                break;
+            }
+            try {
+                locked = connectionLock.tryLock(LOCK_POLL_MS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+                break;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (!locked) {
+            return false;
+        }
+        try {
+            setStatements(null, null); // no cancel from now on
+            openResults.forEach(AdbcBatches::close);
+            openResults.clear();
+            synchronized (releaseLock) {
+                connection.close();
+            }
+        } catch (Exception e) {
+            log.debug("Error closing ADBC connection", e);
+        } finally {
+            connection = null;
+            connectionLock.unlock();
+        }
+        return true;
     }
 
     @NotNull

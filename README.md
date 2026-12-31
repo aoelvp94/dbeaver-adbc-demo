@@ -109,7 +109,7 @@ The driver streams results with `COPY` by default, and PostgreSQL allows one `CO
 
 ### MySQL
 
-Choose MySQL and use a URI such as `mysql://host:3306/database`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/mysql/) (Apache 2.0). Either install it with `dbc install mysql` and leave the library field empty, or choose the library file. Tested with driver 0.9.0 on macOS arm64 and MySQL 8.4, with the library file.
+Choose MySQL and use a URI such as `mysql://host:3306/database`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/mysql/) (Apache 2.0). Either install it with `dbc install mysql` and leave the library field empty, or choose the library file. Tested with driver 0.9.0 on macOS arm64 and MySQL 8.4, both ways (`dbc` 0.3.1).
 
 ```text
 ./dbeaver -con "driver=adbc_mysql|name=MySQL via ADBC|database=mysql://host:3306/db|user=me|prop.adbc.driver=/path/to/libadbc_driver_mysql.dylib|connect=true|openConsole=true"

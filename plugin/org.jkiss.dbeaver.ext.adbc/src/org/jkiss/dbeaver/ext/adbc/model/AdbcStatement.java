@@ -99,6 +99,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
                 queryResult = statement.executeQuery();
                 fields = getSession().getDataSource().describe(query, queryResult.getReader().getVectorSchemaRoot().getSchema().getFields());
                 batches = new AdbcBatches(queryResult.getReader());
+                getSession().getDataSource().addResult(batches);
                 if (getSession().getDataSource().isResultBuffered()
                     && fields.stream().anyMatch(PostgresTypes::isMoney)) {
                     batches.save(); // reading the scale runs another query
@@ -229,7 +230,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
                 getSession().getDataSource().closeResult(this, batches);
             }
             if (statement != null) {
-                statement.close();
+                getSession().getDataSource().closeNativeStatement(statement);
             }
         } catch (Exception e) {
             log.debug("Error closing ADBC statement", e);

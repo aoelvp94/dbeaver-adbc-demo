@@ -24,6 +24,7 @@ import org.jkiss.code.NotNull;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
 import org.jkiss.dbeaver.ext.adbc.arrow.ShortDecimals;
+import org.jkiss.dbeaver.model.exec.DBCException;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -81,7 +82,10 @@ class AdbcBatches implements AutoCloseable {
 
     /** Converts values of the current batch. */
     @NotNull
-    synchronized Object[] readColumn(int column, int firstRow, int rowCount) {
+    synchronized Object[] readColumn(int column, int firstRow, int rowCount) throws DBCException {
+        if (closed) { // the memory is no longer there
+            throw new DBCException("ADBC connection or result is closed");
+        }
         return ArrowValues.readColumn(current.getVector(column), firstRow, rowCount, reader);
     }
 

@@ -70,6 +70,7 @@ public class Concurrency {
         });
         if (e.name().equals("sqlite")) { // its ADBC driver does not implement cancel
             check("say that a running query cannot be cancelled", () -> cancelUnsupported(e));
+            check("disconnect during a query that cannot be cancelled", () -> closeDuringQuery(e));
         } else {
             check("cancel a running query", () -> cancelRunning(e));
             check("cancel a waiting query without stopping the running one", () -> cancelOther(e, false));
@@ -79,6 +80,8 @@ public class Concurrency {
             check("cancel a query that waits for another one's result", () -> limited(() -> cancelWaitingForResult(e)));
             check("cancel and close an unread result", () -> limited(() -> cancelThenClose(e)));
         }
+        check("disconnect while a result is read", () -> closeWhileReading(() -> DBeaverHarness.open(e.harnessParams(), e.dbPath()),
+            "SELECT * FROM wide_100k", 100000, 20));
         System.exit(failed ? 1 : 0);
     }
 
@@ -113,6 +116,63 @@ public class Concurrency {
     }
 
     /** Cancel must fail with a clear message while a query runs, and do nothing between batches of rows. */
+    /** Closes the data source while another thread reads a result. That must end with an error or all rows, not end Java. */
+    static void closeWhileReading(Callable<AdbcDataSource> open, String sql, int expectedRows, int rounds) throws Exception {
+        Random random = new Random(1);
+        long slowest = 0;
+        int errors = 0;
+        for (int i = 0; i < rounds; i++) {
+            AdbcDataSource ds = open.call();
+            CountDownLatch started = new CountDownLatch(1);
+            Future<Integer> reader = POOL.submit(() -> {
+                int rows = 0;
+                try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+                    DBCStatement st = execute(session, sql);
+                    started.countDown();
+                    try (DBCResultSet rs = st.openResultSet()) {
+                        for (; rs.nextRow(); rows++) rs.getAttributeValue(1);
+                    } finally {
+                        st.close();
+                    }
+                } finally {
+                    started.countDown();
+                }
+                return rows;
+            });
+            started.await();
+            Thread.sleep(random.nextInt(50));
+            long start = System.nanoTime();
+            ds.close();
+            slowest = Math.max(slowest, System.nanoTime() - start);
+            try {
+                expect(expectedRows, reader.get(60, TimeUnit.SECONDS));
+            } catch (ExecutionException ex) {
+                errors++;
+            }
+        }
+        System.out.println("  " + errors + " of " + rounds + " results stopped, slowest close " + slowest / 1000000 + " ms");
+    }
+
+    /** SQLite goes on with the query. The connection closes after it, in the background. */
+    static void closeDuringQuery(Engines e) throws Exception {
+        AdbcDataSource ds = DBeaverHarness.open(e.harnessParams(), e.dbPath());
+        Future<?> run = POOL.submit(() -> {
+            query(ds, "WITH RECURSIVE t(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM t WHERE i<60000000) SELECT count(*) FROM t", 1);
+            return null;
+        });
+        Thread.sleep(500);
+        long start = System.nanoTime();
+        ds.close();
+        System.out.println("  close returned after " + (System.nanoTime() - start) / 1000000 + " ms, query " + (run.isDone() ? "done" : "still running"));
+        if (ds.isConnected()) throw new IllegalStateException("still connected");
+        try {
+            run.get(60, TimeUnit.SECONDS);
+        } catch (ExecutionException ex) {
+            System.out.println("  " + message(ex));
+        }
+        Thread.sleep(500); // the thread in the background closes the connection
+    }
+
     static void cancelUnsupported(Engines e) throws Exception {
         try (Source s = new Source(e); DBCSession session = session(s.ds, DBeaverHarness.MONITOR)) {
             DBCStatement st = execute(session, "SELECT * FROM wide_100k");
@@ -382,6 +442,16 @@ public class Concurrency {
     }
 
     /** Runs both tasks from a common start and waits for both before reporting the first error. */
+    /** Shows where the threads that use the plugin are, to find out why one does not end. */
+    static void printStacks() {
+        Thread.getAllStackTraces().forEach((thread, stack) -> {
+            if (Arrays.stream(stack).anyMatch(e -> e.getClassName().contains(".adbc."))) {
+                System.out.println("  " + thread.getName() + " " + thread.getState());
+                for (StackTraceElement e : stack) System.out.println("    " + e);
+            }
+        });
+    }
+
     static void together(Task a, Task b) throws Exception {
         CyclicBarrier start = new CyclicBarrier(2);
         List<Future<?>> futures = new ArrayList<>();
@@ -397,6 +467,7 @@ public class Concurrency {
             try {
                 f.get(30, TimeUnit.SECONDS);
             } catch (Exception ex) {
+                if (ex instanceof TimeoutException) printStacks();
                 if (first == null) first = ex;
             }
         }
