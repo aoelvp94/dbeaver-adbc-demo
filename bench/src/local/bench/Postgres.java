@@ -114,6 +114,8 @@ public class Postgres {
             }
         });
         check("cancel a running query", () -> limited(() -> cancel(lib, uri)));
+        check("disconnect while a result is read", () -> closeWhileReading(() -> open(lib, uri).ds(),
+            "SELECT i, repeat('x', 200) FROM generate_series(1, 300000) i", 300000, 20));
         System.exit(failed ? 1 : 0);
     }
 

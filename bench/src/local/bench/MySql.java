@@ -87,6 +87,8 @@ public class MySql {
                 System.out.println("  " + s.ds().getInfo().getDatabaseProductVersion());
             }
         });
+        check("disconnect while a result is read", () -> closeWhileReading(() -> open(lib, uri).ds(),
+            "SELECT i, repeat('x', 200) FROM " + NUMBERS, 300000, 20));
         System.exit(failed ? 1 : 0);
     }
 

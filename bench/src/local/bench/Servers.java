@@ -96,6 +96,8 @@ public class Servers {
         if (db.cancels) {
             check("cancel a running query", () -> cancel(ds, db.slow));
         }
+        check("disconnect while a result is read", () -> closeWhileReading(() -> DBeaverHarness.open(DBeaverHarness.params(args[1], null, "uri"), args[2]),
+            "SELECT i, repeat('x', 200) AS x FROM " + rows, 300000, 10));
         System.exit(failed ? 1 : 0);
     }
 
