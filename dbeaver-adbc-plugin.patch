@@ -76,10 +76,10 @@ index 0000000..c32b921
 +</project>
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
 new file mode 100644
-index 0000000..bcd3c9e
+index 0000000..3f0f0cb
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcConnectionPage.java
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,230 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -100,9 +100,11 @@ index 0000000..bcd3c9e
 +
 +import org.eclipse.jface.dialogs.IDialogPage;
 +import org.eclipse.swt.SWT;
++import org.eclipse.swt.events.SelectionListener;
 +import org.eclipse.swt.graphics.Image;
 +import org.eclipse.swt.layout.GridData;
 +import org.eclipse.swt.layout.GridLayout;
++import org.eclipse.swt.widgets.Button;
 +import org.eclipse.swt.widgets.Composite;
 +import org.eclipse.swt.widgets.Control;
 +import org.eclipse.swt.widgets.Label;
@@ -138,6 +140,7 @@ index 0000000..bcd3c9e
 +    private Text addressText;
 +    private Text entrypointText;
 +    private Text databaseOptionText;
++    private Button installButton;
 +    private Label loginHint;
 +    private Composite page;
 +    private boolean loading;
@@ -158,6 +161,10 @@ index 0000000..bcd3c9e
 +        Composite library = UIUtils.createTitledComposite(page, "ADBC driver", 2, GridData.FILL_HORIZONTAL);
 +        UIUtils.createControlLabel(library, "Driver library");
 +        libraryText = createFileField(library, "ADBC driver library");
++        UIUtils.createEmptyLabel(library, 1, 1);
++        installButton = UIUtils.createPushButton(library, "Install driver...", null, SelectionListener.widgetSelectedAdapter(
++            e -> AdbcDriverInstaller.install(getInstallableDriver())));
++        installButton.setToolTipText("Download the driver with dbc, the ADBC driver manager");
 +        entrypointText = createTextField(library, "Entrypoint", customControls);
 +        entrypointText.setMessage("Empty: found by the driver manager");
 +        databaseOptionText = createTextField(library, "Database option", customControls);
@@ -213,7 +220,16 @@ index 0000000..bcd3c9e
 +        return site.getDriver().isEmbedded();
 +    }
 +
++    /** The driver that the connection finds by its name, or an empty text if it uses a library file. */
++    @NotNull
++    private String getInstallableDriver() {
++        String library = libraryText.getText().trim();
++        String driver = library.isEmpty() ? defaultValue(AdbcConstants.PARAM_DRIVER) : library;
++        return AdbcDriverInstaller.isDriverName(driver) ? driver : "";
++    }
++
 +    private void changed() {
++        installButton.setEnabled(!getInstallableDriver().isEmpty());
 +        if (!loading) {
 +            site.updateButtons();
 +        }
@@ -252,7 +268,7 @@ index 0000000..bcd3c9e
 +        } finally {
 +            loading = false;
 +        }
-+        site.updateButtons();
++        changed();
 +    }
 +
 +    @Override
@@ -292,6 +308,172 @@ index 0000000..bcd3c9e
 +    @Override
 +    public IDialogPage[] getDialogPages(boolean extrasOnly, boolean forceCreate) {
 +        return extrasOnly ? null : new IDialogPage[]{new DriverPropertiesDialogPage(this)};
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcDriverInstaller.java b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcDriverInstaller.java
+new file mode 100644
+index 0000000..4f4a148
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc.ui/src/org/jkiss/dbeaver/ext/adbc/ui/AdbcDriverInstaller.java
+@@ -0,0 +1,160 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.ui;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.DBException;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.runtime.DBWorkbench;
++import org.jkiss.dbeaver.ui.ShellUtils;
++import org.jkiss.dbeaver.ui.UIUtils;
++
++import java.io.IOException;
++import java.lang.reflect.InvocationTargetException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.TimeUnit;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * Installs ADBC drivers with <a href="https://docs.columnar.tech/dbc/">dbc</a>, which must be on the computer.
++ */
++final class AdbcDriverInstaller {
++
++    private static final String TITLE = "Install ADBC driver";
++    private static final String DBC_PAGE = "https://docs.columnar.tech/dbc/getting_started/installation/";
++    // Starts with a letter, so that it is never an option of dbc
++    private static final Pattern DRIVER_NAME = Pattern.compile("[A-Za-z][\\w-]*");
++    private static final Pattern DETAILS = Pattern.compile("^(?:Version|Title|License): .+$", Pattern.MULTILINE);
++
++    private AdbcDriverInstaller() {
++    }
++
++    static boolean isDriverName(@NotNull String driver) {
++        return DRIVER_NAME.matcher(driver).matches();
++    }
++
++    /** Shows what dbc would install, and installs it if the user agrees. */
++    static void install(@NotNull String driver) {
++        String dbc = findProgram();
++        if (dbc == null) {
++            if (DBWorkbench.getPlatformUI().confirmAction(
++                TITLE, "This needs dbc, the ADBC driver manager, which is not on this computer. Open the page that says how to install it?")) {
++                ShellUtils.launchProgram(DBC_PAGE);
++            }
++            return;
++        }
++        try {
++            String info = run("Look for ADBC driver " + driver, dbc, "info", driver);
++            StringBuilder details = new StringBuilder();
++            for (Matcher matcher = DETAILS.matcher(info); matcher.find(); ) {
++                details.append(matcher.group()).append('\n');
++            }
++            if (!DBWorkbench.getPlatformUI().confirmAction(
++                TITLE, details + "\nDownload and install this driver for your user, with \"dbc install " + driver + "\"?")) {
++                return;
++            }
++            run("Install ADBC driver " + driver, dbc, "install", driver);
++            DBWorkbench.getPlatformUI().showMessageBox(TITLE, "The driver '" + driver + "' is installed.", false);
++        } catch (InvocationTargetException e) {
++            DBWorkbench.getPlatformUI().showError(TITLE, "Cannot install the driver '" + driver + "'", e.getTargetException());
++        } catch (InterruptedException e) {
++            // cancelled by the user
++        }
++    }
++
++    /** An application that starts from the desktop often has a shorter PATH than the terminal. */
++    @Nullable
++    private static String findProgram() {
++        boolean windows = System.getProperty("os.name").startsWith("Windows");
++        List<Path> folders = new ArrayList<>();
++        String path = System.getenv("PATH");
++        if (path != null) {
++            for (String folder : path.split(Pattern.quote(System.getProperty("path.separator")))) {
++                try {
++                    if (!folder.isBlank() && Path.of(folder).isAbsolute()) {
++                        folders.add(Path.of(folder));
++                    }
++                } catch (IllegalArgumentException e) {
++                    // not a path
++                }
++            }
++        }
++        folders.add(Path.of(System.getProperty("user.home"), ".local", "bin"));
++        if (!windows) {
++            folders.add(Path.of("/opt/homebrew/bin"));
++            folders.add(Path.of("/usr/local/bin"));
++        }
++        for (Path folder : folders) {
++            Path file = folder.resolve(windows ? "dbc.exe" : "dbc");
++            if (Files.isRegularFile(file) && Files.isExecutable(file)) {
++                return file.toString();
++            }
++        }
++        return null;
++    }
++
++    @NotNull
++    private static String run(@NotNull String task, @NotNull String... command) throws InvocationTargetException, InterruptedException {
++        String[] output = new String[1];
++        UIUtils.runInProgressService(monitor -> {
++            monitor.beginTask(task, 1);
++            try {
++                output[0] = run(monitor, command);
++            } catch (IOException | DBException e) {
++                throw new InvocationTargetException(e);
++            } finally {
++                monitor.done();
++            }
++        });
++        return output[0];
++    }
++
++    @NotNull
++    private static String run(@NotNull DBRProgressMonitor monitor, @NotNull String... command)
++        throws IOException, DBException, InterruptedException {
++        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
++        try {
++            process.getOutputStream().close(); // it must not wait for an answer
++            CompletableFuture<String> output = CompletableFuture.supplyAsync(() -> {
++                try {
++                    return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
++                } catch (IOException e) {
++                    return "";
++                }
++            });
++            while (!process.waitFor(200, TimeUnit.MILLISECONDS)) {
++                if (monitor.isCanceled()) {
++                    throw new InterruptedException();
++                }
++            }
++            String text = output.join().replaceAll("\u001B\\[[\\d;?]*[A-Za-z]", "").trim();
++            if (process.exitValue() != 0) {
++                throw new DBException(text.isEmpty() ? "dbc ended with code " + process.exitValue() : text);
++            }
++            return text;
++        } finally {
++            process.destroy();
++        }
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/META-INF/MANIFEST.MF b/plugins/org.jkiss.dbeaver.ext.adbc/META-INF/MANIFEST.MF
@@ -645,10 +827,10 @@ index 0000000..f1c6ea0
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java
 new file mode 100644
-index 0000000..c912143
+index 0000000..05291ad
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/AdbcDataSourceProvider.java
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,108 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -671,18 +853,23 @@ index 0000000..c912143
 +import org.jkiss.code.Nullable;
 +import org.jkiss.dbeaver.DBException;
 +import org.jkiss.dbeaver.ext.adbc.model.AdbcDataSource;
++import org.jkiss.dbeaver.ext.adbc.model.AdbcServerAddress;
 +import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 +import org.jkiss.dbeaver.model.DBPDataSourceProvider;
 +import org.jkiss.dbeaver.model.app.DBPPlatform;
 +import org.jkiss.dbeaver.model.connection.DBPConnectionConfiguration;
 +import org.jkiss.dbeaver.model.connection.DBPDriver;
++import org.jkiss.dbeaver.model.net.DBWHandlerConfiguration;
++import org.jkiss.dbeaver.model.net.DBWHandlerConfigurator;
++import org.jkiss.dbeaver.model.net.DBWNetworkHandler;
 +import org.jkiss.dbeaver.model.preferences.DBPPropertyDescriptor;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.utils.CommonUtils;
 +
 +/**
 + * Does not extend AbstractDataSourceProvider, which DBeaver 26.0 does not have, so that one build works in both.
 + */
-+public class AdbcDataSourceProvider implements DBPDataSourceProvider<AdbcDataSource> {
++public class AdbcDataSourceProvider implements DBPDataSourceProvider<AdbcDataSource>, DBWHandlerConfigurator {
 +
 +    @Override
 +    public void init(@NotNull DBPPlatform platform) {
@@ -728,6 +915,21 @@ index 0000000..c912143
 +            ":" + connectionInfo.getDatabaseName();
 +    }
 +
++    /** Tells a tunnel where to go. The connection has the server only in its URI. */
++    @Override
++    public void activateHandler(
++        @NotNull DBWNetworkHandler handler,
++        @NotNull DBPConnectionConfiguration connectionInfo,
++        @NotNull DBWHandlerConfiguration configuration
++    ) {
++        AdbcServerAddress server = AdbcServerAddress.of(CommonUtils.notEmpty(connectionInfo.getDatabaseName()));
++        if (server == null) {
++            throw new IllegalArgumentException("A tunnel needs a database URI with one server and its port, as in mysql://host:3306/database");
++        }
++        connectionInfo.setHostName(server.host());
++        connectionInfo.setHostPort(Integer.toString(server.port()));
++    }
++
 +    @NotNull
 +    @Override
 +    public AdbcDataSource openDataSource(
@@ -739,10 +941,10 @@ index 0000000..c912143
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..6de7e28
+index 0000000..c45b247
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,510 @@
+@@ -0,0 +1,548 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -957,6 +1159,44 @@ index 0000000..6de7e28
 +        return "Snowflake".equals(productName);
 +    }
 +
++    public boolean isDuckDB() {
++        return "duckdb".equalsIgnoreCase(productName);
++    }
++
++    public boolean isSQLite() {
++        return "SQLite".equalsIgnoreCase(productName);
++    }
++
++    /** True for the databases where changing rows was tested. */
++    public boolean isEditable() {
++        return copySupported || isMySQL() || isDuckDB() || isSQLite();
++    }
++
++    /** The columns of the primary key of a table, or none, in one of the databases of {@link #isEditable}. */
++    public List<String> readPrimaryKey(String catalog, String schema, String table) throws AdbcException {
++        String query;
++        if (postgresql) {
++            query = "SELECT a.attname::text FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indrelid"
++                + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
++                + " JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY (i.indkey)"
++                + " WHERE i.indisprimary AND n.nspname = " + quote(schema) + " AND c.relname = " + quote(table) + " ORDER BY a.attnum";
++        } else if (isMySQL()) {
++            query = "SELECT column_name FROM information_schema.key_column_usage WHERE constraint_name = 'PRIMARY' AND table_schema = "
++                + quote(catalog) + " AND table_name = " + quote(table) + " ORDER BY ordinal_position";
++        } else if (isDuckDB()) {
++            query = "SELECT unnest(constraint_column_names) FROM duckdb_constraints() WHERE constraint_type = 'PRIMARY KEY' AND database_name = "
++                + quote(catalog) + " AND schema_name = " + quote(schema) + " AND table_name = " + quote(table);
++        } else {
++            query = "SELECT name FROM pragma_table_info(" + quote(table) + (catalog.isEmpty() ? "" : ", " + quote(catalog))
++                + ") WHERE pk > 0 ORDER BY pk";
++        }
++        return readText(query).stream().map(row -> row.get(0)).toList();
++    }
++
++    private String quote(String value) {
++        return "'" + (isMySQL() ? value.replace("\\", "\\\\") : value).replace("'", "''") + "'";
++    }
++
 +    public boolean isSpark() {
 +        return "Apache Spark".equals(productName);
 +    }
@@ -1136,7 +1376,7 @@ index 0000000..6de7e28
 +
 +    /** The ClickHouse driver connects with the first query, and does not tell the version. */
 +    private void readClickHouseInfo() throws AdbcException {
-+        List<String> row = readClickHouse(
++        List<String> row = readText(
 +            "SELECT version(), timezone(), toString(count()) FROM system.settings WHERE name = 'output_format_arrow_unsupported_types'").get(0);
 +        productName = "ClickHouse";
 +        productVersion = row.get(0);
@@ -1145,7 +1385,7 @@ index 0000000..6de7e28
 +    }
 +
 +    /** Reads a result that has only text columns. */
-+    private List<List<String>> readClickHouse(String query) throws AdbcException {
++    private List<List<String>> readText(String query) throws AdbcException {
 +        try (AdbcStatement statement = createStatement()) {
 +            statement.setSqlQuery(query);
 +            List<List<String>> rows = new ArrayList<>();
@@ -1173,10 +1413,10 @@ index 0000000..6de7e28
 +    /** The ClickHouse driver does not list objects. A database is a catalog without schemas, as for MySQL. */
 +    public List<AdbcObjects.CatalogInfo> readClickHouseTables() throws AdbcException {
 +        Map<String, List<AdbcObjects.TableInfo>> tables = new LinkedHashMap<>();
-+        for (List<String> row : readClickHouse("SELECT name FROM system.databases WHERE name != 'INFORMATION_SCHEMA' ORDER BY name")) {
++        for (List<String> row : readText("SELECT name FROM system.databases WHERE name != 'INFORMATION_SCHEMA' ORDER BY name")) {
 +            tables.put(row.get(0), new ArrayList<>());
 +        }
-+        for (List<String> row : readClickHouse(
++        for (List<String> row : readText(
 +            "SELECT database, name, if(engine LIKE '%View', 'VIEW', 'TABLE') FROM system.tables WHERE NOT is_temporary ORDER BY database, name")) {
 +            List<AdbcObjects.TableInfo> database = tables.get(row.get(0));
 +            if (database != null) {
@@ -1198,7 +1438,7 @@ index 0000000..6de7e28
 +        }
 +        try {
 +            // The line break ends a trailing comment
-+            List<List<String>> columns = readClickHouse("DESCRIBE TABLE (" + query + "\n)");
++            List<List<String>> columns = readText("DESCRIBE TABLE (" + query + "\n)");
 +            return ClickHouseTypes.addTypes(fields, columns, clickHouseZone);
 +        } catch (AdbcException e) {
 +            return fields;
@@ -2799,7 +3039,7 @@ index 0000000..8dca30c
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java
 new file mode 100644
-index 0000000..aab5de7
+index 0000000..28f723b
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcAttributeMeta.java
 @@ -0,0 +1,140 @@
@@ -2934,7 +3174,7 @@ index 0000000..aab5de7
 +
 +    @Override
 +    public boolean isReadOnly() {
-+        return true;
++        return false; // the table decides
 +    }
 +
 +    @Nullable
@@ -3656,10 +3896,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..7d5aa3a
+index 0000000..01b6116
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,932 @@
+@@ -0,0 +1,988 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3699,6 +3939,8 @@ index 0000000..7d5aa3a
 +import org.jkiss.dbeaver.model.impl.AbstractExecutionContext;
 +import org.jkiss.dbeaver.model.impl.SimpleExclusiveLock;
 +import org.jkiss.dbeaver.model.meta.Association;
++import org.jkiss.dbeaver.model.net.DBWHandlerConfiguration;
++import org.jkiss.dbeaver.model.net.DBWHandlerType;
 +import org.jkiss.dbeaver.model.qm.QMUtils;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 +import org.jkiss.dbeaver.model.sql.SQLDialect;
@@ -3844,6 +4086,9 @@ index 0000000..7d5aa3a
 +            }
 +        });
 +        String database = CommonUtils.notEmpty(connectionInfo.getDatabaseName());
++        if (!driver.isEmbedded()) {
++            database = applyNetworkHandlers(database, connectionInfo);
++        }
 +        String user = CommonUtils.notEmpty(connectionInfo.getUserName());
 +        String password = CommonUtils.notEmpty(connectionInfo.getUserPassword());
 +        if (POSTGRESQL_URI.matcher(database).lookingAt()) {
@@ -3891,7 +4136,7 @@ index 0000000..7d5aa3a
 +            throw new DBException(
 +                "The Spark ADBC driver returns at most 65536 rows over Thrift, without an error. Connect with Spark Connect instead (api=connect).");
 +        }
-+        info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion());
++        info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion(), connection.isEditable());
 +        if (connection.isMySQL()) {
 +            dialect = new AdbcMySQLDialect();
 +        } else if (connection.isRedshift()) {
@@ -3905,6 +4150,30 @@ index 0000000..7d5aa3a
 +        } else if ("Apache DataFusion".equals(connection.getProductName())) {
 +            dialect = new AdbcDataFusionDialect();
 +        }
++    }
++
++    /**
++     * Has the driver connect to the local end of a tunnel that DBeaver has opened. A proxy works only for Java code, so
++     * with one the driver would connect past it without a word.
++     */
++    @NotNull
++    static String applyNetworkHandlers(@NotNull String uri, @NotNull DBPConnectionConfiguration connectionInfo) throws DBException {
++        String result = uri;
++        for (DBWHandlerConfiguration handler : connectionInfo.getHandlers()) {
++            if (!handler.isEnabled()) {
++                continue;
++            }
++            if (handler.getType() == DBWHandlerType.PROXY) {
++                throw new DBException("ADBC drivers do not use the proxy of the connection settings. Turn it off to connect directly.");
++            }
++            if (handler.getType() == DBWHandlerType.TUNNEL) {
++                if (AdbcServerAddress.of(uri) == null) {
++                    throw new DBException("A tunnel needs a database URI with one server and its port");
++                }
++                result = new AdbcServerAddress(connectionInfo.getHostName(), CommonUtils.toInt(connectionInfo.getHostPort())).replaceIn(uri);
++            }
++        }
++        return result;
 +    }
 +
 +    /**
@@ -4016,6 +4285,34 @@ index 0000000..7d5aa3a
 +    boolean isLimitAppended() {
 +        return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark()
 +            || connection.isGizmoSQL() || connection.isBigQuery());
++    }
++
++    /** True for the databases where changing rows was tested. */
++    boolean isEditable() {
++        return connection != null && connection.isEditable();
++    }
++
++    @NotNull
++    List<String> readPrimaryKey(@NotNull String catalog, @NotNull String schema, @NotNull String table) throws AdbcException {
++        return connection.readPrimaryKey(catalog, schema, table);
++    }
++
++    @NotNull
++    String getBinaryLiteral(@NotNull byte[] bytes) {
++        String hex = HexFormat.of().formatHex(bytes);
++        if (isSQLite() || isMySQL()) {
++            return "x'" + hex + "'";
++        }
++        // Without a type, as DuckDB also returns BIT and BIGNUM as bytes: it refuses this for them instead of storing another value
++        return isResultBuffered() ? "'\\x" + hex + "'" : "'" + hex.replaceAll("..", "\\\\x$0") + "'";
++    }
++
++    boolean isMySQL() {
++        return connection != null && connection.isMySQL();
++    }
++
++    boolean isSQLite() {
++        return connection != null && connection.isSQLite();
 +    }
 +
 +    boolean isTrino() {
@@ -4346,8 +4643,7 @@ index 0000000..7d5aa3a
 +    @Override
 +    public Object getDataSourceFeature(String featureId) {
 +        if (FEATURE_DATA_IMPORT.equals(featureId)) {
-+            // Tables do not implement DBSDataManipulator, so DBeaver can't write to them
-+            return false;
++            return isEditable();
 +        }
 +        return super.getDataSourceFeature(featureId);
 +    }
@@ -4355,7 +4651,7 @@ index 0000000..7d5aa3a
 +    @NotNull
 +    @Override
 +    public DBPDataSourceInfo getInfo() {
-+        return info == null ? new AdbcDataSourceInfo("?", null, null) : info;
++        return info == null ? new AdbcDataSourceInfo("?", null, null, false) : info;
 +    }
 +
 +    @NotNull
@@ -4594,10 +4890,10 @@ index 0000000..7d5aa3a
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java
 new file mode 100644
-index 0000000..add9b70
+index 0000000..da00110
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSourceInfo.java
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,140 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -4630,12 +4926,14 @@ index 0000000..add9b70
 +    private final String driverName;
 +    private final String productName;
 +    private final String productVersion;
++    private final boolean editable;
 +
 +    /** The product name and version are null if the driver does not know them. */
-+    public AdbcDataSourceInfo(@NotNull String driverName, @Nullable String productName, @Nullable String productVersion) {
++    public AdbcDataSourceInfo(@NotNull String driverName, @Nullable String productName, @Nullable String productVersion, boolean editable) {
 +        this.driverName = driverName;
 +        this.productName = productName;
 +        this.productVersion = productVersion;
++        this.editable = editable;
 +    }
 +
 +    @Override
@@ -4643,9 +4941,10 @@ index 0000000..add9b70
 +        return false;
 +    }
 +
++    /** The plugin does not change tables, only their rows. But if this is true, the table editor does not save rows either. */
 +    @Override
 +    public boolean isReadOnlyMetaData() {
-+        return true;
++        return !editable;
 +    }
 +
 +    @Override
@@ -4721,6 +5020,12 @@ index 0000000..add9b70
 +    @Override
 +    public boolean supportsBatchUpdates() {
 +        return false;
++    }
++
++    /** The only constraints are primary keys. Not all drivers say that their columns are not nullable. */
++    @Override
++    public boolean supportsNullableUniqueConstraints() {
++        return true;
 +    }
 +
 +    @Override
@@ -5090,12 +5395,100 @@ index 0000000..4e05d44
 +        return null; // no anonymous blocks
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcPrimaryKey.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcPrimaryKey.java
+new file mode 100644
+index 0000000..1fc5f03
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcPrimaryKey.java
+@@ -0,0 +1,82 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.DBPDataSource;
++import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.model.struct.DBSEntityAttributeRef;
++import org.jkiss.dbeaver.model.struct.DBSEntityConstraintType;
++import org.jkiss.dbeaver.model.struct.DBSEntityReferrer;
++
++import java.util.List;
++
++/**
++ * The primary key of a table. DBeaver finds the row to change with it.
++ */
++public class AdbcPrimaryKey implements DBSEntityReferrer {
++
++    private final AdbcTable table;
++    private final List<AdbcTableColumn> columns;
++
++    AdbcPrimaryKey(@NotNull AdbcTable table, @NotNull List<AdbcTableColumn> columns) {
++        this.table = table;
++        this.columns = columns;
++    }
++
++    @NotNull
++    @Override
++    public String getName() {
++        return "PRIMARY KEY";
++    }
++
++    @NotNull
++    @Override
++    public DBSEntityConstraintType getConstraintType() {
++        return DBSEntityConstraintType.PRIMARY_KEY;
++    }
++
++    @NotNull
++    @Override
++    public List<? extends DBSEntityAttributeRef> getAttributeReferences(@Nullable DBRProgressMonitor monitor) {
++        return columns.stream().map(column -> (DBSEntityAttributeRef) () -> column).toList();
++    }
++
++    @Nullable
++    @Override
++    public String getDescription() {
++        return null;
++    }
++
++    @Override
++    public boolean isPersisted() {
++        return true;
++    }
++
++    @NotNull
++    @Override
++    public AdbcTable getParentObject() {
++        return table;
++    }
++
++    @NotNull
++    @Override
++    public DBPDataSource getDataSource() {
++        return table.getDataSource();
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
 new file mode 100644
-index 0000000..97cd3d6
+index 0000000..afe4982
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,230 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -5128,6 +5521,8 @@ index 0000000..97cd3d6
 +import java.util.ArrayList;
 +import java.util.List;
 +import java.util.function.UnaryOperator;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
 +
 +/**
 + * Forward-only result set over an Arrow stream: batches are loaded on demand and split into chunks of rows. Each
@@ -5137,6 +5532,8 @@ index 0000000..97cd3d6
 +
 +    // A batch can hold a whole result (PostgreSQL). Converted at once, all its values would be in memory together
 +    private static final int CHUNK_ROWS = 8192;
++
++    private static final Pattern ARROW_ERROR = Pattern.compile("CDataJniException\\{errno=\\d+, message=(.*)}", Pattern.DOTALL);
 +
 +    private final AdbcSession session;
 +    private final AdbcStatement statement;
@@ -5260,15 +5657,22 @@ index 0000000..97cd3d6
 +        }
 +    }
 +
++    /** The driver's own words. Arrow gives them as [errno 5] CDataJniException{errno=5, message=...}. */
++    @NotNull
++    private static String errorText(@NotNull Exception error) {
++        Matcher message = ARROW_ERROR.matcher(String.valueOf(error.getMessage()));
++        return message.find() ? message.group(1) : String.valueOf(error.getMessage());
++    }
++
 +    private boolean loadNextBatch() throws DBCException {
 +        try {
 +            if (!session.getDataSource().fetchExclusively(statement, adbc -> batches.next())) {
 +                return false;
 +            }
-+        } catch (DBCException e) {
-+            throw e;
 +        } catch (Exception e) {
-+            throw new DBCException("Error reading Arrow batch", e);
++            DBCException error = e instanceof DBCException dbc ? dbc : new DBCException("Error reading the result: " + errorText(e), e);
++            statement.reportIncompleteResult(fetched, error);
++            throw error;
 +        }
 +        batchRows = batches.getRowCount();
 +        startChunk(0);
@@ -5313,6 +5717,321 @@ index 0000000..97cd3d6
 +    @Override
 +    public void close() {
 +        session.getDataSource().closeResult(statement, batches);
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcRowChanges.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcRowChanges.java
+new file mode 100644
+index 0000000..57d758d
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcRowChanges.java
+@@ -0,0 +1,309 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.DBException;
++import org.jkiss.dbeaver.model.DBPDataKind;
++import org.jkiss.dbeaver.model.DBPEvaluationContext;
++import org.jkiss.dbeaver.model.DBUtils;
++import org.jkiss.dbeaver.model.data.DBDContent;
++import org.jkiss.dbeaver.model.data.DBDDisplayFormat;
++import org.jkiss.dbeaver.model.data.DBDValueHandler;
++import org.jkiss.dbeaver.model.exec.*;
++import org.jkiss.dbeaver.model.impl.data.ExecuteBatchImpl;
++import org.jkiss.dbeaver.model.impl.sql.BaseInsertMethod;
++import org.jkiss.dbeaver.model.sql.SQLConstants;
++import org.jkiss.dbeaver.model.sql.SQLDialect;
++import org.jkiss.dbeaver.model.sql.SQLUtils;
++import org.jkiss.dbeaver.model.struct.DBSAttributeBase;
++import org.jkiss.dbeaver.model.struct.DBSDataManipulator;
++import org.jkiss.dbeaver.utils.ContentUtils;
++import org.jkiss.utils.ArrayUtils;
++import org.jkiss.utils.CommonUtils;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.math.BigDecimal;
++import java.sql.Timestamp;
++import java.time.OffsetDateTime;
++import java.time.ZoneOffset;
++import java.time.temporal.Temporal;
++import java.util.ArrayList;
++import java.util.Date;
++import java.util.List;
++import java.util.Map;
++import java.util.StringJoiner;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * Inserts, updates or deletes rows. The values are part of the SQL, as the drivers differ in which parameters they take.
++ */
++class AdbcRowChanges extends ExecuteBatchImpl {
++
++    enum Kind { INSERT, UPDATE, DELETE }
++
++    private static final int INSERT_ROWS = 1000;
++    private static final int INSERT_LENGTH = 1024 * 1024;
++
++    private static final Pattern DIGITS = Pattern.compile("\\d+");
++    private static final Pattern UTC_TIME = Pattern.compile("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d[\\d:.]*Z");
++    private static final Pattern INTERVAL = Pattern.compile(
++        "P(?:(-?\\d+)Y)?(?:(-?\\d+)M)?(?:(-?\\d+)D)? PT(?:(-?\\d+)H)?(?:(-?\\d+)M)?(?:(-?[\\d.]+)S)?");
++    private static final String[] INTERVAL_UNITS = {"years", "months", "days", "hours", "minutes", "seconds"};
++
++    private final AdbcTable table;
++    private final Kind kind;
++    // The first ones get new values, the others find the row
++    private final int changed;
++    private final DBCExecutionSource source;
++
++    AdbcRowChanges(
++        @NotNull AdbcTable table,
++        @NotNull Kind kind,
++        @NotNull DBSAttributeBase[] changedAttributes,
++        @NotNull DBSAttributeBase[] keyAttributes,
++        @NotNull DBCExecutionSource source
++    ) {
++        super(ArrayUtils.concatArrays(changedAttributes, keyAttributes), null, false);
++        this.table = table;
++        this.kind = kind;
++        this.changed = changedAttributes.length;
++        this.source = source;
++    }
++
++    /** Puts many rows in each INSERT. Each one runs on its own, so a failed one leaves the rows of those before it. */
++    @NotNull
++    @Override
++    public DBCStatistics execute(@NotNull DBCSession session, @NotNull Map<String, Object> options) throws DBException {
++        Object method = options.get(DBSDataManipulator.OPTION_INSERT_REPLACE_METHOD);
++        if (method != null && !(method instanceof BaseInsertMethod)) {
++            throw new DBCException("ADBC connections cannot replace or ignore rows that exist already");
++        }
++        if (kind != Kind.INSERT || values.size() < 2) {
++            return super.execute(session, options);
++        }
++        int maxRows = CommonUtils.toBoolean(options.get(DBSDataManipulator.OPTION_DISABLE_BATCHES)) ? 1 : INSERT_ROWS;
++        DBDValueHandler[] handlers = new DBDValueHandler[attributes.length];
++        for (int i = 0; i < handlers.length; i++) {
++            handlers[i] = DBUtils.findValueHandler(session, attributes[i]);
++        }
++        DBCStatistics statistics = new DBCStatistics();
++        try {
++            StringBuilder query = new StringBuilder();
++            String start = "";
++            int rows = 0;
++            for (Object[] row : values) {
++                if (session.getProgressMonitor().isCanceled()) {
++                    return statistics; // without the rows collected so far
++                }
++                // A NULL is left out, so that the column gets its default. Rows with others need another statement
++                String rowStart = insertInto(row);
++                if (rows > 0 && (rows >= maxRows || query.length() >= INSERT_LENGTH || !rowStart.equals(start))) {
++                    insert(session, query.toString(), statistics);
++                    query.setLength(0);
++                    rows = 0;
++                }
++                start = rowStart;
++                query.append(rows++ == 0 ? start : ",\n").append(rowValues(session, handlers, row));
++            }
++            insert(session, query.toString(), statistics);
++        } finally {
++            values.clear();
++        }
++        return statistics;
++    }
++
++    private void insert(@NotNull DBCSession session, @NotNull String query, @NotNull DBCStatistics statistics) throws DBException {
++        try (DBCStatement statement = prepare(session, query)) {
++            long start = System.currentTimeMillis();
++            statement.executeStatement();
++            statistics.addExecuteTime(System.currentTimeMillis() - start);
++            statistics.addStatementsCount();
++            statistics.addRowsUpdated(Math.max(0, statement.getUpdateRowCount()));
++            if (statistics.getQueryText() == null) {
++                statistics.setQueryText(query);
++            }
++        }
++    }
++
++    @NotNull
++    @Override
++    protected DBCStatement prepareStatement(
++        @NotNull DBCSession session,
++        DBDValueHandler[] handlers,
++        Object[] row,
++        Map<String, Object> options
++    ) throws DBCException {
++        StringBuilder query = new StringBuilder();
++        if (kind == Kind.INSERT) {
++            query.append(insertInto(row)).append(rowValues(session, handlers, row));
++        } else {
++            query.append(kind == Kind.DELETE ? "DELETE FROM " : "UPDATE ").append(tableName());
++            for (int i = 0; i < changed; i++) {
++                query.append(i == 0 ? "\nSET " : ", ").append(name(i)).append(" = ").append(literal(session, i, handlers[i], row[i], false));
++            }
++            for (int i = changed; i < attributes.length; i++) {
++                query.append(i == changed ? "\nWHERE " : " AND ").append(name(i));
++                if (!DBUtils.isNullValue(row[i])) {
++                    query.append(" = ").append(literal(session, i, handlers[i], row[i], true));
++                } else if (table.isPrimaryKey(attributes[i].getName())) {
++                    // SQLite allows this, in more than one row
++                    throw new DBCException("The primary key is NULL, so it does not identify the row");
++                } else {
++                    query.append(" IS NULL");
++                }
++            }
++        }
++        return prepare(session, query.toString());
++    }
++
++    @Override
++    protected void bindStatement(@NotNull DBDValueHandler[] handlers, @NotNull DBCStatement statement, Object[] row) {
++        // the values are in the SQL
++    }
++
++    @NotNull
++    private DBCStatement prepare(@NotNull DBCSession session, @NotNull String query) {
++        AdbcStatement statement = AdbcStatement.forUpdate((AdbcSession) session, query);
++        statement.setStatementSource(source);
++        return statement;
++    }
++
++    @NotNull
++    private String insertInto(@NotNull Object[] row) {
++        List<String> names = new ArrayList<>();
++        for (int i : insertedColumns(row)) {
++            names.add(name(i));
++        }
++        return "INSERT INTO " + tableName() + " (" + String.join(", ", names) + ")\nVALUES ";
++    }
++
++    @NotNull
++    private String rowValues(@NotNull DBCSession session, @NotNull DBDValueHandler[] handlers, @NotNull Object[] row) throws DBCException {
++        List<String> literals = new ArrayList<>();
++        for (int i : insertedColumns(row)) {
++            literals.add(literal(session, i, handlers[i], row[i], false));
++        }
++        return "(" + String.join(", ", literals) + ")";
++    }
++
++    /** The columns with a value, or all of them if there is none. */
++    @NotNull
++    private static List<Integer> insertedColumns(@NotNull Object[] row) {
++        List<Integer> all = new ArrayList<>();
++        List<Integer> used = new ArrayList<>();
++        for (int i = 0; i < row.length; i++) {
++            all.add(i);
++            if (!DBUtils.isNullValue(row[i])) {
++                used.add(i);
++            }
++        }
++        return used.isEmpty() ? all : used;
++    }
++
++    @NotNull
++    private String tableName() {
++        return table.getFullyQualifiedName(DBPEvaluationContext.DML);
++    }
++
++    @NotNull
++    private String name(int column) {
++        return DBUtils.getQuotedIdentifier(table.getDataSource(), attributes[column].getName());
++    }
++
++    /** Text can come from an imported file, so it always gets quotes. The database makes a number or date of it. */
++    @NotNull
++    private String literal(
++        @NotNull DBCSession session,
++        int column,
++        @NotNull DBDValueHandler handler,
++        @Nullable Object value,
++        boolean condition
++    ) throws DBCException {
++        if (DBUtils.isNullValue(value)) {
++            return SQLConstants.NULL_VALUE;
++        }
++        DBSAttributeBase attribute = attributes[column];
++        AdbcDataSource dataSource = table.getDataSource();
++        SQLDialect dialect = dataSource.getSQLDialect();
++        if (attribute.getDataKind() == DBPDataKind.BINARY && !(value instanceof DBDContent)) {
++            value = handler.getValueFromObject(session, attribute, value, false, false);
++        }
++        try {
++            if (value instanceof DBDContent content && ContentUtils.isTextContent(content)) {
++                return dialect.getQuotedString(CommonUtils.notEmpty(ContentUtils.getContentStringValue(session.getProgressMonitor(), content)));
++            }
++            if (value instanceof DBDContent content) {
++                try (InputStream stream = content.getContents(session.getProgressMonitor()).getContentStream()) {
++                    return dataSource.getBinaryLiteral(stream.readAllBytes());
++                }
++            }
++        } catch (DBCException e) {
++            throw e;
++        } catch (DBException | IOException e) {
++            throw new DBCException("Cannot read the value of column '" + attribute.getName() + "'", e);
++        }
++        if (value instanceof byte[] bytes) { // SQLite has them in any column
++            return dataSource.getBinaryLiteral(bytes);
++        }
++        if (attribute.getDataKind().isComplex() && !(value instanceof CharSequence)) {
++            throw new DBCException("Cannot write the type of column '" + attribute.getName() + "' (" + attribute.getTypeName() + ")");
++        }
++        if (value instanceof BigDecimal decimal && attribute.getDataKind() == DBPDataKind.NUMERIC && !"money".equals(attribute.getTypeName())) {
++            return decimal.toPlainString(); // with an exponent, a database may read it as a double
++        }
++        if (value instanceof Double number && number.isInfinite() && dataSource.isSQLite()) {
++            return number > 0 ? "9e999" : "-9e999"; // it has no name for it
++        }
++        if (value instanceof OffsetDateTime time && dataSource.isMySQL()) {
++            value = time.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime(); // MariaDB and older versions of MySQL take no offset
++        }
++        if (value instanceof Number || value instanceof Boolean || value instanceof Temporal) {
++            return SQLUtils.convertValueToSQL(dataSource, attribute, handler, value, DBDDisplayFormat.NATIVE, condition);
++        }
++        if (value.getClass() == Date.class) {
++            value = new Timestamp(((Date) value).getTime()); // without the name of the day
++        }
++        String text = value.toString();
++        if (dataSource.isMySQL() && "BIT".equals(attribute.getTypeName()) && DIGITS.matcher(text).matches()) {
++            return text; // in quotes it would be the bytes of the text
++        }
++        if (dataSource.isMySQL() && UTC_TIME.matcher(text).matches()) {
++            text = text.substring(0, text.length() - 1);
++        }
++        return dialect.getQuotedString("INTERVAL".equals(attribute.getTypeName()) ? intervalText(text) : text);
++    }
++
++    /** Arrow shows an interval as P1D PT2H. DuckDB reads only the form with words. */
++    @NotNull
++    private static String intervalText(@NotNull String text) {
++        Matcher parts = INTERVAL.matcher(text);
++        if (!parts.matches()) {
++            return text;
++        }
++        StringJoiner result = new StringJoiner(" ");
++        for (int i = 0; i < INTERVAL_UNITS.length; i++) {
++            if (parts.group(i + 1) != null) {
++                result.add(parts.group(i + 1) + " " + INTERVAL_UNITS[i]);
++            }
++        }
++        return result.toString();
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSchema.java
@@ -5456,9 +6175,79 @@ index 0000000..c2a34da
 +        return name.isEmpty() ? "Tables" : name;
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcServerAddress.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcServerAddress.java
+new file mode 100644
+index 0000000..d74f64d
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcServerAddress.java
+@@ -0,0 +1,64 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++
++import java.util.Locale;
++import java.util.Map;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * The server in a database URI, for connections through a tunnel.
++ */
++public record AdbcServerAddress(@NotNull String host, int port) {
++
++    // One server only: a list of them, as PostgreSQL allows, does not match
++    private static final Pattern URI = Pattern.compile(
++        "(?<start>(?<scheme>[A-Za-z][\\w+.-]*)://(?:[^/?#]*@)?)(?<host>\\[[^\\]/?#]+]|[^\\[\\]:/?#@,]+)(?::(?<port>\\d{1,5}))?(?<rest>(?:[/?#].*)?)",
++        Pattern.DOTALL);
++    private static final Map<String, Integer> DEFAULT_PORTS = Map.of(
++        "postgresql", 5432, "postgres", 5432, "redshift", 5439, "mysql", 3306, "mariadb", 3306, "http", 80, "https", 443);
++
++    /** Returns null if the URI has no single server, or no port and the usual one is not known. */
++    @Nullable
++    public static AdbcServerAddress of(@NotNull String uri) {
++        Matcher matcher = URI.matcher(uri);
++        if (!matcher.matches()) {
++            return null;
++        }
++        String host = matcher.group("host");
++        if (host.startsWith("[")) {
++            host = host.substring(1, host.length() - 1);
++        }
++        String port = matcher.group("port");
++        Integer number = port == null ? DEFAULT_PORTS.get(matcher.group("scheme").toLowerCase(Locale.ROOT)) : Integer.valueOf(port);
++        return number == null ? null : new AdbcServerAddress(host, number);
++    }
++
++    /** The URI with this server instead of its own. The URI must have one. */
++    @NotNull
++    public String replaceIn(@NotNull String uri) {
++        Matcher matcher = URI.matcher(uri);
++        if (!matcher.matches()) {
++            throw new IllegalArgumentException("No server in the database URI");
++        }
++        return matcher.group("start") + (host.indexOf(':') < 0 ? host : "[" + host + "]") + ":" + port + matcher.group("rest");
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
 new file mode 100644
-index 0000000..e531adf
+index 0000000..916f8a9
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSession.java
 @@ -0,0 +1,76 @@
@@ -5525,7 +6314,7 @@ index 0000000..e531adf
 +        boolean updatable,
 +        boolean returnGeneratedKeys
 +    ) {
-+        return new AdbcStatement(this, query);
++        return new AdbcStatement(this, query, type);
 +    }
 +
 +    @Override
@@ -5540,10 +6329,10 @@ index 0000000..e531adf
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..be3a793
+index 0000000..8db5732
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,278 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -5573,9 +6362,11 @@ index 0000000..be3a793
 +import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 +import org.jkiss.dbeaver.model.exec.DBCException;
 +import org.jkiss.dbeaver.model.exec.DBCResultSet;
++import org.jkiss.dbeaver.model.exec.DBCStatementType;
 +import org.jkiss.dbeaver.model.impl.AbstractStatement;
 +import org.jkiss.dbeaver.model.qm.QMUtils;
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
++import org.jkiss.dbeaver.runtime.DBWorkbench;
 +
 +import java.util.List;
 +import java.util.regex.Pattern;
@@ -5609,13 +6400,26 @@ index 0000000..be3a793
 +    private long limit;
 +    private int moneyScale;
 +    private boolean copy;
++    private final DBCStatementType type;
++    private Throwable warning;
++    private boolean update;
++    private long updatedRows = -1;
 +
-+    AdbcStatement(@NotNull AdbcSession session, @NotNull String query) {
++    AdbcStatement(@NotNull AdbcSession session, @NotNull String query, @NotNull DBCStatementType type) {
 +        super(session);
++        this.type = type;
 +        this.query = query;
 +        if (isQMLoggingEnabled()) {
 +            QMUtils.getDefaultHandler().handleStatementOpen(this);
 +        }
++    }
++
++    /** A statement that changes rows and returns none, so that the driver tells how many. */
++    @NotNull
++    static AdbcStatement forUpdate(@NotNull AdbcSession session, @NotNull String query) {
++        AdbcStatement statement = new AdbcStatement(session, query, DBCStatementType.QUERY);
++        statement.update = true;
++        return statement;
 +    }
 +
 +    @Nullable
@@ -5630,7 +6434,7 @@ index 0000000..be3a793
 +            return getSession().getDataSource().executeExclusively(this, adbc -> {
 +                getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
 +                statement = getSession().getDataSource().createNativeStatement(queryId);
-+                copy = limit <= 0 && getSession().getDataSource().isCopyAllowed() && isCopyable(query);
++                copy = !update && limit <= 0 && getSession().getDataSource().isCopyAllowed() && isCopyable(query);
 +                if (copy) {
 +                    AdbcNativeConnection.useCopy(statement);
 +                    // The line break ends a trailing comment
@@ -5642,6 +6446,10 @@ index 0000000..be3a793
 +                        : getSession().getDataSource().isLimitAppended() ? appendLimit(query, offset, limit) : query);
 +                return null;
 +            }, adbc -> {
++                if (update) {
++                    updatedRows = statement.executeUpdate().getAffectedRows();
++                    return false;
++                }
 +                queryResult = statement.executeQuery();
 +                fields = getSession().getDataSource().describe(query, queryResult.getReader().getVectorSchemaRoot().getSchema().getFields());
 +                batches = new AdbcBatches(queryResult.getReader());
@@ -5715,7 +6523,7 @@ index 0000000..be3a793
 +
 +    @Override
 +    public long getUpdateRowCount() {
-+        return queryResult == null ? -1 : queryResult.getAffectedRows();
++        return update ? updatedRows : queryResult == null ? -1 : queryResult.getAffectedRows();
 +    }
 +
 +    @Override
@@ -5732,7 +6540,22 @@ index 0000000..be3a793
 +    @Nullable
 +    @Override
 +    public Throwable[] getStatementWarnings() {
-+        return null;
++        Throwable[] warnings = warning == null ? null : new Throwable[]{warning};
++        warning = null;
++        return warnings;
++    }
++
++    /**
++     * Tells the user that a result ended early. If some rows were read, DBeaver's SQL editor shows them as if they were
++     * all: it writes the error only to its log. The data tab and exports show it themselves.
++     */
++    void reportIncompleteResult(long rows, @NotNull DBCException error) {
++        if (rows == 0 || isCancelled() || type != DBCStatementType.SCRIPT || !getSession().getPurpose().isUser()) {
++            return;
++        }
++        String message = "The result is incomplete. The error came after " + rows + " rows:\n\n" + error.getMessage();
++        warning = new DBCException(message, error); // for the output panel
++        DBWorkbench.getPlatformUI().showWarningMessageBox("Incomplete result", message);
 +    }
 +
 +    @Override
@@ -5790,10 +6613,10 @@ index 0000000..be3a793
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
 new file mode 100644
-index 0000000..c9d90f5
+index 0000000..2b180d0
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,387 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -5832,7 +6655,8 @@ index 0000000..c9d90f5
 +import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 +import org.jkiss.dbeaver.model.DBFetchProgress;
 +import org.jkiss.dbeaver.model.sql.SQLUtils;
-+import org.jkiss.dbeaver.model.struct.DBSDataContainer;
++import org.jkiss.dbeaver.model.struct.DBSAttributeBase;
++import org.jkiss.dbeaver.model.struct.DBSDataManipulator;
 +import org.jkiss.dbeaver.model.struct.DBSEntity;
 +import org.jkiss.dbeaver.model.struct.DBSEntityAssociation;
 +import org.jkiss.dbeaver.model.struct.DBSEntityConstraint;
@@ -5843,16 +6667,18 @@ index 0000000..c9d90f5
 +import java.util.Collection;
 +import java.util.Collections;
 +import java.util.List;
++import java.util.Map;
 +
 +/**
-+ * A table or view. Its rows can be read, filtered, sorted and counted, but not changed.
++ * A table or view. Its rows can be read, filtered, sorted and counted, and in some databases changed.
 + */
-+public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObject {
++public class AdbcTable implements DBSEntity, DBSDataManipulator, DBPQualifiedObject {
 +
 +    private final AdbcSchema schema;
 +    private final String name;
 +    private final String tableType;
 +    private volatile List<AdbcTableColumn> columns;
++    private volatile List<AdbcPrimaryKey> primaryKey;
 +
 +    AdbcTable(@NotNull AdbcSchema schema, @NotNull AdbcObjects.TableInfo info) {
 +        this.schema = schema;
@@ -5964,8 +6790,37 @@ index 0000000..c9d90f5
 +
 +    @Nullable
 +    @Override
-+    public Collection<? extends DBSEntityConstraint> getConstraints(@NotNull DBRProgressMonitor monitor) {
-+        return Collections.emptyList();
++    public Collection<? extends DBSEntityConstraint> getConstraints(@NotNull DBRProgressMonitor monitor) throws DBException {
++        List<AdbcPrimaryKey> cached = primaryKey;
++        if (cached != null || !isEditable()) {
++            return cached == null ? Collections.emptyList() : cached;
++        }
++        List<AdbcTableColumn> all = getAttributes(monitor);
++        List<String> names;
++        try {
++            names = getDataSource().callExclusively(
++                monitor, adbc -> getDataSource().readPrimaryKey(schema.getParentObject().getName(), schema.getName(), name));
++        } catch (DBException e) {
++            throw e;
++        } catch (Exception e) {
++            throw new DBCException("Error reading the primary key of table '" + name + "'", e);
++        }
++        List<AdbcTableColumn> keyColumns = all.stream().filter(column -> names.contains(column.getName())).toList();
++        // With a column missing, the key would match more rows
++        cached = names.isEmpty() || keyColumns.size() != names.size() ? List.of() : List.of(new AdbcPrimaryKey(this, keyColumns));
++        primaryKey = cached;
++        return cached;
++    }
++
++    /** True if the column is in the primary key, once that was read. */
++    boolean isPrimaryKey(@NotNull String column) {
++        List<AdbcPrimaryKey> key = primaryKey;
++        return key != null && key.stream().flatMap(k -> k.getAttributeReferences(null).stream())
++            .anyMatch(reference -> reference.getAttribute().getName().equals(column));
++    }
++
++    private boolean isEditable() {
++        return getEntityType() == DBSEntityType.TABLE && getDataSource().isEditable();
 +    }
 +
 +    @Nullable
@@ -5994,7 +6849,10 @@ index 0000000..c9d90f5
 +    @NotNull
 +    @Override
 +    public String[] getSupportedFeatures() {
-+        return new String[]{FEATURE_DATA_SELECT, FEATURE_DATA_COUNT, FEATURE_DATA_FILTER};
++        return isEditable()
++            ? new String[]{FEATURE_DATA_SELECT, FEATURE_DATA_COUNT, FEATURE_DATA_FILTER,
++                FEATURE_DATA_INSERT, FEATURE_DATA_UPDATE, FEATURE_DATA_DELETE, FEATURE_DATA_TRUNCATE}
++            : new String[]{FEATURE_DATA_SELECT, FEATURE_DATA_COUNT, FEATURE_DATA_FILTER};
 +    }
 +
 +    @NotNull
@@ -6058,6 +6916,76 @@ index 0000000..c9d90f5
 +                return resultSet.nextRow() ? CommonUtils.toLong(resultSet.getAttributeValue(0)) : 0;
 +            }
 +        }
++    }
++
++    @NotNull
++    @Override
++    public ExecuteBatch insertData(
++        @NotNull DBCSession session,
++        @NotNull DBSAttributeBase[] attributes,
++        @Nullable DBDDataReceiver keysReceiver,
++        @NotNull DBCExecutionSource source,
++        @NotNull Map<String, Object> options
++    ) throws DBException {
++        return change(AdbcRowChanges.Kind.INSERT, attributes, new DBSAttributeBase[0], source);
++    }
++
++    @NotNull
++    @Override
++    public ExecuteBatch updateData(
++        @NotNull DBCSession session,
++        @NotNull DBSAttributeBase[] updateAttributes,
++        @NotNull DBSAttributeBase[] keyAttributes,
++        @Nullable DBDDataReceiver keysReceiver,
++        @NotNull DBCExecutionSource source
++    ) throws DBException {
++        return change(AdbcRowChanges.Kind.UPDATE, updateAttributes, keyAttributes, source);
++    }
++
++    @NotNull
++    @Override
++    public ExecuteBatch deleteData(
++        @NotNull DBCSession session,
++        @NotNull DBSAttributeBase[] keyAttributes,
++        @NotNull DBCExecutionSource source
++    ) throws DBException {
++        return change(AdbcRowChanges.Kind.DELETE, new DBSAttributeBase[0], keyAttributes, source);
++    }
++
++    @NotNull
++    private ExecuteBatch change(
++        @NotNull AdbcRowChanges.Kind kind,
++        @NotNull DBSAttributeBase[] changed,
++        @NotNull DBSAttributeBase[] key,
++        @NotNull DBCExecutionSource source
++    ) throws DBCException {
++        checkEditable();
++        if (kind != AdbcRowChanges.Kind.INSERT && key.length == 0) {
++            throw new DBCException("Table '" + name + "' has no key to find the row with");
++        }
++        return new AdbcRowChanges(this, kind, changed, key, source);
++    }
++
++    private void checkEditable() throws DBCException {
++        if (!isEditable()) {
++            throw new DBCException("The rows of '" + name + "' can only be read with ADBC");
++        }
++    }
++
++    @NotNull
++    @Override
++    public DBCStatistics truncateData(@NotNull DBCSession session, @NotNull DBCExecutionSource source) throws DBException {
++        checkEditable();
++        String query = (getDataSource().isSQLite() ? "DELETE FROM " : "TRUNCATE TABLE ") + getFullyQualifiedName(DBPEvaluationContext.DML);
++        DBCStatistics statistics = new DBCStatistics();
++        statistics.setQueryText(query);
++        try (var statement = org.jkiss.dbeaver.ext.adbc.model.AdbcStatement.forUpdate((AdbcSession) session, query)) {
++            statement.setStatementSource(source);
++            statement.executeStatement();
++        }
++        statistics.addStatementsCount();
++        statistics.addExecuteTime();
++        return statistics;
 +    }
 +
 +    @NotNull

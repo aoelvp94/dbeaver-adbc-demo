@@ -129,7 +129,7 @@ public class AdbcAttributeMeta implements DBCAttributeMetaData {
 
     @Override
     public boolean isReadOnly() {
-        return true;
+        return false; // the table decides
     }
 
     @Nullable

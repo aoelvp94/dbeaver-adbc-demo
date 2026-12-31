@@ -193,7 +193,7 @@ def run_harness(eclipse, work):
     def engine(name):
         # one after the other: DuckDB does not let two processes open the same file
         results = []
-        for check, extra in (("Concurrency", ()), ("IsolatedContext", ()), ("TableData", ()), ("Parity", ()), ("Parity", ("t_",))):
+        for check, extra in (("Concurrency", ()), ("IsolatedContext", ()), ("TableData", ()), ("Parity", ()), ("Parity", ("t_",)), ("Edit", ())):
             code, output, seconds = run(check, name, data, native, *extra)
             passed, detail = code == 0, output
             if check == "Parity" and passed:

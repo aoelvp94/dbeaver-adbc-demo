@@ -52,7 +52,7 @@ In this script, only BigQuery was run. Snowflake, Databricks and Redshift were t
 ## Where things are
 
 - `plugin/org.jkiss.dbeaver.ext.adbc/src/.../arrow/`: the connection, and Arrow values to Java. `model/`: DBeaver's side of it.
-- `bench/src/local/bench/`: the checks. `Servers`, `Postgres`, `MySql`, `Databricks` and `Redshift` check queries: results that overlap, limits, cancelling, errors. `TableData` reads each table as the Data tab does, and filters each column by one of its values.
+- `bench/src/local/bench/`: the checks. `Servers`, `Postgres`, `MySql`, `Databricks` and `Redshift` check queries: results that overlap, limits, cancelling, errors. `TableData` reads each table as the Data tab does, and filters each column by one of its values. `Edit` changes and imports rows in DuckDB, SQLite, PostgreSQL, MySQL and MariaDB.
 - `bench/<database>.sql`: the test tables, with every type that the database has and the plugin was tried with.
 - `scripts/drivers.json`: the driver versions, their addresses and SHA-256.
 

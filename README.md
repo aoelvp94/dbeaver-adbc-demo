@@ -2,7 +2,7 @@
 
 Prototype [DBeaver](https://github.com/dbeaver/dbeaver) Community Edition data source plugin for [ADBC](https://arrow.apache.org/adbc/) (Arrow Database Connectivity). It is a personal demo, not an official DBeaver plugin, and nothing here has been opened upstream.
 
-The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a read-only Data tab with paging, filters, sorting and row counts. Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_bigquery`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
+The plugin follows the non-JDBC (WMI-style) model: SQL results arrive as Arrow record batches through `adbc-driver-jni` 0.25.0, and `AdbcResultSet` implements DBeaver's `DBCResultSet`. The navigator walks catalogs, schemas and tables with ADBC `GetObjects` / `GetTableSchema`. Tables and views have a Data tab with paging, filters, sorting and row counts. In DuckDB, SQLite, PostgreSQL, MySQL and MariaDB it can also [change rows and import data](#edit-and-import-data). Drivers in the list: `adbc_duckdb`, `adbc_sqlite`, `adbc_mysql`, `adbc_mariadb`, `adbc_databricks`, `adbc_redshift`, `adbc_clickhouse`, `adbc_trino`, `adbc_spark`, `adbc_datafusion`, `adbc_bigquery`, `adbc_snowflake`, `adbc_flightsql`, `adbc_custom`. The native driver libraries are not included.
 
 Upstream base: [dbeaver/dbeaver](https://github.com/dbeaver/dbeaver) `devel` at [`d1c64bacdd0b57e30020b60376f62da78e2e521b`](https://github.com/dbeaver/dbeaver/commit/d1c64bacdd0b57e30020b60376f62da78e2e521b) (2026-11-16).
 
@@ -109,7 +109,7 @@ The driver streams results with `COPY` by default, and PostgreSQL allows one `CO
 
 ### MySQL
 
-Choose MySQL and use a URI such as `mysql://host:3306/database`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/mysql/) (Apache 2.0). Either install it with `dbc install mysql` and leave the library field empty, or choose the library file. Tested with driver 0.9.0 on macOS arm64 and MySQL 8.4, both ways (`dbc` 0.3.1).
+Choose MySQL and use a URI such as `mysql://host:3306/database`. The driver is the [ADBC Driver Foundry's](https://docs.adbc-drivers.org/drivers/mysql/) (Apache 2.0). Either install it with "Install driver..." in the connection settings, which runs `dbc install mysql`, and leave the library field empty, or choose the library file. Tested with driver 0.9.0 on macOS arm64 and MySQL 8.4, both ways (`dbc` 0.3.1).
 
 ```text
 ./dbeaver -con "driver=adbc_mysql|name=MySQL via ADBC|database=mysql://host:3306/db|user=me|prop.adbc.driver=/path/to/libadbc_driver_mysql.dylib|connect=true|openConsole=true"
@@ -302,13 +302,30 @@ On SQLite, integer columns are JDBC `Integer` vs ADBC `Long` (SQLite has no dist
 
 A wider set of 55 single-type and edge-case tables is covered in [Type coverage](bench/BENCH.md#type-coverage).
 
+## Edit and import data
+
+In DuckDB, SQLite, PostgreSQL, MySQL and MariaDB, tables can be edited in the Data tab and filled with "Import Data". Views stay read-only.
+
+- Edit in the table's own Data tab. The result of a query in the SQL editor is read-only when the query does not name the database and schema of the table.
+- The plugin reads the primary key of the table to find the row to change. Without one, DBeaver asks which columns identify it.
+- Each saved row is a statement of its own, and so is each group of up to 1,000 imported rows. There are no transactions: if one fails, the earlier ones stay.
+- An empty (NULL) value in a new row is left out, so that the column gets its default.
+- Values that the database makes, such as an automatic number, show after a refresh.
+- List, struct and map columns cannot be changed. DuckDB refuses new values for `BIT` and `BIGNUM`, and MariaDB for spatial columns.
+
+`local.bench.Edit` checks this: it changes rows, and copies each column of the test tables into a new table and compares them.
+
+## SSH tunnel
+
+Turn on SSH in the connection settings as for any other database. The URI keeps the address of the database as the SSH server sees it, and the plugin replaces it with the local end of the tunnel. Tested with MySQL and PostgreSQL, signing in to SSH with a key. The URI needs one server, with a port if the plugin does not know the usual one. A certificate check that compares the server's name fails through a tunnel, because the driver connects to `127.0.0.1`.
+
 ## Known gaps
 
 - On Linux, the ADBC library that the plugin bundles needs the `libstdc++` of GCC 13 or later (`GLIBCXX_3.4.31`), as in Ubuntu 24.04 or Debian 13. On Ubuntu 22.04 it does not load, so the plugin cannot connect.
-- DBeaver offers SSH tunnel and proxy settings for `adbc_custom`, but the plugin does not use them: the driver connects to the address in the URI.
-- The Data tab is read-only, and its SQL uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
+- An [SSH tunnel](#ssh-tunnel) works only for a URI with one server. The proxy settings do not work, as ADBC drivers do not use them: the connection fails with a message that says so.
+- The SQL of the Data tab uses double-quoted names (backticks for MySQL, MariaDB, Databricks and Spark) and `LIMIT ... OFFSET`, so it does not work with custom drivers for databases that need another syntax.
 - Filtering by a cell's value does not work for binary, list, struct and map columns, intervals, DuckDB `TIMETZ` and infinite dates, PostgreSQL `json` and `xml`, MySQL `JSON`, Redshift `SUPER`, or Trino `CHAR` values that are padded with spaces. A condition typed into the filter bar in the database's own syntax does.
-- No data import: tables do not implement `DBSDataManipulator`, so DBeaver cannot write to them. The plugin turns off "Import Data" for its connections.
+- Rows can be changed and imported only in DuckDB, SQLite, PostgreSQL, MySQL and MariaDB. In the other databases the Data tab is read-only and "Import Data" is off.
 - Databricks views show as tables, because the driver does not tell them apart. "Driver properties" do not work together with a token, as the driver accepts no other options next to a URI.
 - A single shared native connection is reused rather than a pool per session.
 - A running SQLite query cannot be cancelled, because the SQLite ADBC driver does not implement cancel. DBeaver shows a warning, the query goes on until it finishes, and other queries on that connection wait for it. DuckDB queries can be cancelled.
@@ -318,7 +335,7 @@ A wider set of 55 single-type and edge-case tables is covered in [Type coverage]
 - DuckDB `UHUGEINT` values too large for a signed 128-bit integer show as wrong negative numbers, `TIMETZ` loses its offset, and `BIT`/`BIGNUM` show as raw bytes, because of how DuckDB exports them to Arrow.
 - The PostgreSQL driver returns types without an Arrow equivalent in the server's binary format. The plugin converts `uuid`, `inet`, `cidr`, `macaddr`, `xml`, `bit`, `timetz`, `money` and the built-in range and multirange types (`tstzrange` in UTC). The others, such as `point`, `tsvector`, `jsonpath`, `pg_lsn`, `regclass`, arrays of ranges and your own range types, still show as raw bytes. Casting to `text` in the query shows them correctly.
 - A MySQL `TIME` below 0 or from 24 hours on (such as `-01:30:00`) makes the whole query fail, because the driver cannot convert it. Casting to `char` in the query shows it. MySQL spatial values show as raw bytes.
-- If a SQLite column changes type after the first batch of rows, the result is cut short, because the ADBC driver fixes column types from the first rows. DBeaver shows only the rows read before the error (2,048 of 3,000 in the test table), with no visible message; the error is only in the workspace's `.metadata/.log`.
+- If a SQLite column changes type after the first batch of rows, the result is cut short, because the ADBC driver fixes column types from the first rows. DBeaver shows only the rows read before the error (2,048 of 3,000 in the test table), and a script in the SQL editor also shows a warning that the result is incomplete.
 
 An earlier version of this list said the table editor column list was empty. It is not: the editor loads every column (`screenshots/table-editor.png` reports "11 items" for the 11 columns of `wide_100k`), but under Xvfb the rows were not painted. On a native macOS build the editor shows names, types and positions (`screenshots/table-editor-macos.png`).
 

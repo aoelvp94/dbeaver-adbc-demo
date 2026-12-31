@@ -36,7 +36,8 @@ import org.jkiss.dbeaver.model.meta.Property;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 import org.jkiss.dbeaver.model.DBFetchProgress;
 import org.jkiss.dbeaver.model.sql.SQLUtils;
-import org.jkiss.dbeaver.model.struct.DBSDataContainer;
+import org.jkiss.dbeaver.model.struct.DBSAttributeBase;
+import org.jkiss.dbeaver.model.struct.DBSDataManipulator;
 import org.jkiss.dbeaver.model.struct.DBSEntity;
 import org.jkiss.dbeaver.model.struct.DBSEntityAssociation;
 import org.jkiss.dbeaver.model.struct.DBSEntityConstraint;
@@ -47,16 +48,18 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
- * A table or view. Its rows can be read, filtered, sorted and counted, but not changed.
+ * A table or view. Its rows can be read, filtered, sorted and counted, and in some databases changed.
  */
-public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObject {
+public class AdbcTable implements DBSEntity, DBSDataManipulator, DBPQualifiedObject {
 
     private final AdbcSchema schema;
     private final String name;
     private final String tableType;
     private volatile List<AdbcTableColumn> columns;
+    private volatile List<AdbcPrimaryKey> primaryKey;
 
     AdbcTable(@NotNull AdbcSchema schema, @NotNull AdbcObjects.TableInfo info) {
         this.schema = schema;
@@ -168,8 +171,37 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
 
     @Nullable
     @Override
-    public Collection<? extends DBSEntityConstraint> getConstraints(@NotNull DBRProgressMonitor monitor) {
-        return Collections.emptyList();
+    public Collection<? extends DBSEntityConstraint> getConstraints(@NotNull DBRProgressMonitor monitor) throws DBException {
+        List<AdbcPrimaryKey> cached = primaryKey;
+        if (cached != null || !isEditable()) {
+            return cached == null ? Collections.emptyList() : cached;
+        }
+        List<AdbcTableColumn> all = getAttributes(monitor);
+        List<String> names;
+        try {
+            names = getDataSource().callExclusively(
+                monitor, adbc -> getDataSource().readPrimaryKey(schema.getParentObject().getName(), schema.getName(), name));
+        } catch (DBException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DBCException("Error reading the primary key of table '" + name + "'", e);
+        }
+        List<AdbcTableColumn> keyColumns = all.stream().filter(column -> names.contains(column.getName())).toList();
+        // With a column missing, the key would match more rows
+        cached = names.isEmpty() || keyColumns.size() != names.size() ? List.of() : List.of(new AdbcPrimaryKey(this, keyColumns));
+        primaryKey = cached;
+        return cached;
+    }
+
+    /** True if the column is in the primary key, once that was read. */
+    boolean isPrimaryKey(@NotNull String column) {
+        List<AdbcPrimaryKey> key = primaryKey;
+        return key != null && key.stream().flatMap(k -> k.getAttributeReferences(null).stream())
+            .anyMatch(reference -> reference.getAttribute().getName().equals(column));
+    }
+
+    private boolean isEditable() {
+        return getEntityType() == DBSEntityType.TABLE && getDataSource().isEditable();
     }
 
     @Nullable
@@ -198,7 +230,10 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
     @NotNull
     @Override
     public String[] getSupportedFeatures() {
-        return new String[]{FEATURE_DATA_SELECT, FEATURE_DATA_COUNT, FEATURE_DATA_FILTER};
+        return isEditable()
+            ? new String[]{FEATURE_DATA_SELECT, FEATURE_DATA_COUNT, FEATURE_DATA_FILTER,
+                FEATURE_DATA_INSERT, FEATURE_DATA_UPDATE, FEATURE_DATA_DELETE, FEATURE_DATA_TRUNCATE}
+            : new String[]{FEATURE_DATA_SELECT, FEATURE_DATA_COUNT, FEATURE_DATA_FILTER};
     }
 
     @NotNull
@@ -262,6 +297,76 @@ public class AdbcTable implements DBSEntity, DBSDataContainer, DBPQualifiedObjec
                 return resultSet.nextRow() ? CommonUtils.toLong(resultSet.getAttributeValue(0)) : 0;
             }
         }
+    }
+
+    @NotNull
+    @Override
+    public ExecuteBatch insertData(
+        @NotNull DBCSession session,
+        @NotNull DBSAttributeBase[] attributes,
+        @Nullable DBDDataReceiver keysReceiver,
+        @NotNull DBCExecutionSource source,
+        @NotNull Map<String, Object> options
+    ) throws DBException {
+        return change(AdbcRowChanges.Kind.INSERT, attributes, new DBSAttributeBase[0], source);
+    }
+
+    @NotNull
+    @Override
+    public ExecuteBatch updateData(
+        @NotNull DBCSession session,
+        @NotNull DBSAttributeBase[] updateAttributes,
+        @NotNull DBSAttributeBase[] keyAttributes,
+        @Nullable DBDDataReceiver keysReceiver,
+        @NotNull DBCExecutionSource source
+    ) throws DBException {
+        return change(AdbcRowChanges.Kind.UPDATE, updateAttributes, keyAttributes, source);
+    }
+
+    @NotNull
+    @Override
+    public ExecuteBatch deleteData(
+        @NotNull DBCSession session,
+        @NotNull DBSAttributeBase[] keyAttributes,
+        @NotNull DBCExecutionSource source
+    ) throws DBException {
+        return change(AdbcRowChanges.Kind.DELETE, new DBSAttributeBase[0], keyAttributes, source);
+    }
+
+    @NotNull
+    private ExecuteBatch change(
+        @NotNull AdbcRowChanges.Kind kind,
+        @NotNull DBSAttributeBase[] changed,
+        @NotNull DBSAttributeBase[] key,
+        @NotNull DBCExecutionSource source
+    ) throws DBCException {
+        checkEditable();
+        if (kind != AdbcRowChanges.Kind.INSERT && key.length == 0) {
+            throw new DBCException("Table '" + name + "' has no key to find the row with");
+        }
+        return new AdbcRowChanges(this, kind, changed, key, source);
+    }
+
+    private void checkEditable() throws DBCException {
+        if (!isEditable()) {
+            throw new DBCException("The rows of '" + name + "' can only be read with ADBC");
+        }
+    }
+
+    @NotNull
+    @Override
+    public DBCStatistics truncateData(@NotNull DBCSession session, @NotNull DBCExecutionSource source) throws DBException {
+        checkEditable();
+        String query = (getDataSource().isSQLite() ? "DELETE FROM " : "TRUNCATE TABLE ") + getFullyQualifiedName(DBPEvaluationContext.DML);
+        DBCStatistics statistics = new DBCStatistics();
+        statistics.setQueryText(query);
+        try (var statement = org.jkiss.dbeaver.ext.adbc.model.AdbcStatement.forUpdate((AdbcSession) session, query)) {
+            statement.setStatementSource(source);
+            statement.executeStatement();
+        }
+        statistics.addStatementsCount();
+        statistics.addExecuteTime();
+        return statistics;
     }
 
     @NotNull

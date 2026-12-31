@@ -33,7 +33,7 @@ public class TableData {
         "types_all.j", "t_super.v", "time_long", "types_all.c_trino", "types_all.iv", "types_all.im",
         "types_all.s_variant", "types_all.s_array", "types_all.s_object", "types_all.s_geography");
     /** MySQL databases of the server itself. */
-    static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema", "system");
+    static final Set<String> SYSTEM = Set.of("mysql", "sys", "information_schema", "performance_schema", "system", Edit.HOME);
     static int tables, filters;
 
     record Page(List<DBCAttributeMetaData> columns, List<Object[]> rows, String sql) {
@@ -57,7 +57,7 @@ public class TableData {
         for (AdbcCatalog c : ds.getCatalogs(DBeaverHarness.MONITOR)) {
             if (!args[0].equals("postgres") && SYSTEM.contains(c.getName())) continue;
             for (AdbcSchema s : c.getSchemas(DBeaverHarness.MONITOR)) {
-                if (s.getName().equals("information_schema") || s.getName().startsWith("pg_")) continue;
+                if (s.getName().equals("information_schema") || s.getName().startsWith("pg_") || s.getName().equals(Edit.HOME)) continue;
                 if (args.length > 3 && args[0].equals("server") && !s.getName().equals(args[3])) continue;
                 for (AdbcTable t : s.getTables(DBeaverHarness.MONITOR)) {
                     if (KNOWN.contains(t.getName())) continue;

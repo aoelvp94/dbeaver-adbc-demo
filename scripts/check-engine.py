@@ -46,17 +46,18 @@ LOCAL = {
     "postgresql": dict(
         image="postgres:17", port=5432, memory="1g", env=["POSTGRES_PASSWORD={p}", "POSTGRES_DB=demo"], user="postgres",
         ready=["pg_isready", "-h", "127.0.0.1", "-U", "postgres"], uri="postgresql://127.0.0.1:{port}/demo", connection="adbc_custom",
-        checks=[["Postgres", "{lib}", "{uri}"], ["TableData", "postgres", "{lib}", "{uri}", "adbc_types", "postgres.sql"]]),
+        checks=[["Postgres", "{lib}", "{uri}"], ["TableData", "postgres", "{lib}", "{uri}", "adbc_types", "postgres.sql"],
+                ["Edit", "postgres", "{lib}", "{uri}", "postgres.sql"]]),
     "mysql": dict(
         image="mysql:8.4", port=3306, memory="2g", env=["MYSQL_ROOT_PASSWORD={p}", "MYSQL_DATABASE=demo"], user="root",
         ready=["sh", "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h127.0.0.1 -uroot -e "SELECT 1"'], uri="mysql://127.0.0.1:{port}/demo",
         load=("mysql.sql", ["sh", "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot']),
-        checks=[["MySql", "{lib}", "{uri}"], ["TableData", "mysql", "{lib}", "{uri}"]]),
+        checks=[["MySql", "{lib}", "{uri}"], ["TableData", "mysql", "{lib}", "{uri}"], ["Edit", "mysql", "{lib}", "{uri}"]]),
     "mariadb": dict(
         image="mariadb:11.4", port=3306, memory="1g", env=["MARIADB_ROOT_PASSWORD={p}", "MARIADB_DATABASE=demo"], user="root",
         ready=["sh", "-c", 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -h127.0.0.1 -uroot -e "SELECT 1"'], uri="mariadb://127.0.0.1:{port}/demo",
         load=("mysql.sql", ["sh", "-c", 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot']),
-        checks=[["MySql", "{lib}", "{uri}"], ["TableData", "mysql", "{lib}", "{uri}"]]),
+        checks=[["MySql", "{lib}", "{uri}"], ["TableData", "mysql", "{lib}", "{uri}"], ["Edit", "mysql", "{lib}", "{uri}"]]),
     "clickhouse": dict(
         image="clickhouse/clickhouse-server:26.12", port=8123, memory="2g", env=["CLICKHOUSE_USER=tester", "CLICKHOUSE_PASSWORD={p}"], user="tester",
         ready=["clickhouse-client", "-q", "SELECT 1"], uri="http://127.0.0.1:{port}/",
@@ -227,7 +228,10 @@ def check_engine(engine, args, work, java, program):
             env = {k: v for k, v in env.items() if k not in ("DBUSER", "DBPASS", "DBPROPERTY")}
             if db["user"]:
                 env.update(DBUSER=db["user"], DBPASS=password)
-        passed = run_checks(engine, java, [[a.replace("{lib}", lib).replace("{uri}", uri) for a in c] for c in db["checks"]], env)
+        checks = [[a.replace("{lib}", lib).replace("{uri}", uri) for a in c] for c in db["checks"]]
+        # The others read the list of all tables, which fails if Edit drops one at that moment
+        passed = run_checks(engine, java, [c for c in checks if c[0] != "Edit"], env)
+        passed = run_checks(engine, java, [c for c in checks if c[0] == "Edit"], env) and passed
     finally:
         if "image" in db and not args.keep:
             docker("rm", "-f", "-v", name)

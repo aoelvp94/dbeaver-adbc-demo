@@ -30,6 +30,8 @@ import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Forward-only result set over an Arrow stream: batches are loaded on demand and split into chunks of rows. Each
@@ -39,6 +41,8 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
 
     // A batch can hold a whole result (PostgreSQL). Converted at once, all its values would be in memory together
     private static final int CHUNK_ROWS = 8192;
+
+    private static final Pattern ARROW_ERROR = Pattern.compile("CDataJniException\\{errno=\\d+, message=(.*)}", Pattern.DOTALL);
 
     private final AdbcSession session;
     private final AdbcStatement statement;
@@ -162,15 +166,22 @@ public class AdbcResultSet implements DBCResultSet, DBCResultSetMetaData {
         }
     }
 
+    /** The driver's own words. Arrow gives them as [errno 5] CDataJniException{errno=5, message=...}. */
+    @NotNull
+    private static String errorText(@NotNull Exception error) {
+        Matcher message = ARROW_ERROR.matcher(String.valueOf(error.getMessage()));
+        return message.find() ? message.group(1) : String.valueOf(error.getMessage());
+    }
+
     private boolean loadNextBatch() throws DBCException {
         try {
             if (!session.getDataSource().fetchExclusively(statement, adbc -> batches.next())) {
                 return false;
             }
-        } catch (DBCException e) {
-            throw e;
         } catch (Exception e) {
-            throw new DBCException("Error reading Arrow batch", e);
+            DBCException error = e instanceof DBCException dbc ? dbc : new DBCException("Error reading the result: " + errorText(e), e);
+            statement.reportIncompleteResult(fetched, error);
+            throw error;
         }
         batchRows = batches.getRowCount();
         startChunk(0);
