@@ -125,8 +125,9 @@ public class AdbcTable implements DBSEntity, DBSDataManipulator, DBPQualifiedObj
                     String catalogName = schema.getParentObject().getName();
                     Schema arrowSchema;
                     try {
-                        // The ClickHouse driver reads only the default database, and has no types such as DateTime
-                        arrowSchema = getDataSource().isClickHouse() ? readResultSchema() : adbc.getTableSchema(
+                        // The ClickHouse driver reads only the default database, and has no types such as DateTime.
+                        // The SQL Server one fails for a ROWVERSION column, and then waits forever for the next query
+                        arrowSchema = getDataSource().isClickHouse() || getDataSource().isSqlServer() ? readResultSchema() : adbc.getTableSchema(
                             catalogName.isEmpty() ? null : catalogName,
                             schema.getName().isEmpty() ? null : schema.getName(),
                             name);
@@ -154,7 +155,8 @@ public class AdbcTable implements DBSEntity, DBSDataManipulator, DBPQualifiedObj
 
     @NotNull
     private Schema readResultSchema() throws Exception {
-        String query = "SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0";
+        String table = getFullyQualifiedName(DBPEvaluationContext.DML);
+        String query = getDataSource().isSqlServer() ? "SELECT TOP 0 * FROM " + table : "SELECT * FROM " + table + " LIMIT 0";
         try (AdbcStatement statement = getDataSource().createNativeStatement()) {
             statement.setSqlQuery(query);
             try (AdbcStatement.QueryResult result = statement.executeQuery()) {
@@ -252,7 +254,12 @@ public class AdbcTable implements DBSEntity, DBSDataManipulator, DBPQualifiedObj
         SQLUtils.appendQueryOrder(getDataSource(), query, null, dataFilter);
         // The database applies the limit. Without it, the PostgreSQL driver reads the whole table before the first row,
         // and DuckDB computes all of an unread result when the next query starts.
-        if (maxRows > 0) {
+        if (maxRows > 0 && getDataSource().isSqlServer()) {
+            if (dataFilter == null || !dataFilter.hasOrdering()) {
+                query.append("\nORDER BY (SELECT NULL)"); // any order; SQL Server has no OFFSET without one
+            }
+            query.append("\nOFFSET ").append(Math.max(firstRow, 0)).append(" ROWS FETCH NEXT ").append(maxRows).append(" ROWS ONLY");
+        } else if (maxRows > 0) {
             boolean trino = getDataSource().isTrino(); // needs the offset first
             if (firstRow > 0 && trino) {
                 query.append("\nOFFSET ").append(firstRow);
@@ -291,7 +298,7 @@ public class AdbcTable implements DBSEntity, DBSDataManipulator, DBPQualifiedObj
         @Nullable DBDDataFilter dataFilter,
         long flags
     ) throws DBException {
-        try (DBCStatement statement = prepare(source, session, selectFrom("COUNT(*)", dataFilter).toString())) {
+        try (DBCStatement statement = prepare(source, session, selectFrom(getDataSource().isSqlServer() ? "COUNT_BIG(*)" : "COUNT(*)", dataFilter).toString())) {
             statement.executeStatement();
             try (DBCResultSet resultSet = statement.openResultSet()) {
                 return resultSet.nextRow() ? CommonUtils.toLong(resultSet.getAttributeValue(0)) : 0;

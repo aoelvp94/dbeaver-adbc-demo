@@ -18,12 +18,13 @@ Build again after a change in `plugin/`. The build uses `dbeaver-adbc-plugin.pat
 ```bash
 python3 scripts/check-engine.py --list        # what each database needs
 python3 scripts/check-engine.py postgresql    # one database
-python3 scripts/check-engine.py local         # all the local ones
+python3 scripts/check-engine.py local         # all the local ones, without mssql
 ```
 
 | Database | Needs |
 |---|---|
 | `postgresql`, `mysql`, `mariadb`, `clickhouse`, `trino`, `spark`, `flightsql` | Docker |
+| `mssql` (SQL Server) | Docker and `--accept-driver-license`: neither its driver nor the database is open source, and starting it accepts [Microsoft's terms](https://go.microsoft.com/fwlink/?LinkId=746388) |
 | `datafusion` | nothing else |
 | `bigquery`, `snowflake`, `databricks`, `redshift` | your own account, see below |
 | DuckDB, SQLite | `bench/fetch-native.sh`, then `python3 scripts/check-release.py 26.3.1 dist/org.jkiss.dbeaver.ext.adbc.jar dist/org.jkiss.dbeaver.ext.adbc.ui.jar` |
@@ -52,7 +53,7 @@ In this script, only BigQuery was run. Snowflake, Databricks and Redshift were t
 ## Where things are
 
 - `plugin/org.jkiss.dbeaver.ext.adbc/src/.../arrow/`: the connection, and Arrow values to Java. `model/`: DBeaver's side of it.
-- `bench/src/local/bench/`: the checks. `Servers`, `Postgres`, `MySql`, `Databricks` and `Redshift` check queries: results that overlap, limits, cancelling, errors. `TableData` reads each table as the Data tab does, and filters each column by one of its values. `Edit` changes and imports rows in DuckDB, SQLite, PostgreSQL, MySQL and MariaDB.
+- `bench/src/local/bench/`: the checks. `Servers`, `Postgres`, `MySql`, `Databricks` and `Redshift` check queries: results that overlap, limits, cancelling, errors. `TableData` reads each table as the Data tab does, and filters each column by one of its values. `Edit` changes and imports rows in DuckDB, SQLite, PostgreSQL, MySQL, MariaDB and SQL Server.
 - `bench/<database>.sql`: the test tables, with every type that the database has and the plugin was tried with.
 - `scripts/drivers.json`: the driver versions, their addresses and SHA-256.
 

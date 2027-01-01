@@ -51,6 +51,8 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -73,7 +75,14 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
     private static final Pattern BIGQUERY_URI = Pattern.compile("bigquery://");
     private static final Pattern BIGQUERY_DATASET = Pattern.compile("[?&]DatasetId=[^&]");
-    private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
+    private static final int EWKB_SYSTEM = 0x20000000;
+    // Every SQL Server database has these
+    private static final Set<String> SQL_SERVER_SCHEMAS = Set.of(
+        "INFORMATION_SCHEMA", "guest", "sys", "db_accessadmin", "db_backupoperator", "db_datareader", "db_datawriter",
+        "db_ddladmin", "db_denydatareader", "db_denydatawriter", "db_owner", "db_securityadmin");
+    private static final Pattern SQL_SERVER_URI = Pattern.compile(
+        "(?<start>(?:mssql|sqlserver)://)(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SNOWFLAKE_URI = Pattern.compile("(?<start>snowflake://)(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
     private static final Pattern DRIVER_NAME = Pattern.compile("[\\w-]+");
     private static final Pattern MANIFEST_FOUND = Pattern.compile("^\\s*found .+ but:", Pattern.MULTILINE);
     private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
@@ -163,6 +172,20 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return uri + (query < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "sslmode=require";
     }
 
+    /**
+     * By default, the SQL Server driver encrypts only the login. This encrypts everything, unless the URI has the setting, and
+     * accepts the certificate that a server makes for itself, as the driver does.
+     */
+    @NotNull
+    static String encryptSqlServer(@NotNull String uri) {
+        if (Pattern.compile("[?&]encrypt=", Pattern.CASE_INSENSITIVE).matcher(uri).find()) {
+            return uri;
+        }
+        String result = uri + (uri.indexOf('?') < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "encrypt=true";
+        return Pattern.compile("[?&]trustservercertificate=", Pattern.CASE_INSENSITIVE).matcher(uri).find()
+            ? result : result + "&TrustServerCertificate=true";
+    }
+
     @Override
     public void initialize(@NotNull DBRProgressMonitor monitor) throws DBException {
         DBPConnectionConfiguration connectionInfo = container.getActualConnectionConfiguration();
@@ -195,10 +218,12 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             database = addDatabricksLogin(database, password, options);
             dialect = new AdbcDatabricksDialect("Databricks");
         } else if (SNOWFLAKE_URI.matcher(database).lookingAt()) {
-            database = addSnowflakeLogin(database, user, password);
+            database = addLogin(SNOWFLAKE_URI, database, user, password);
             dialect = new AdbcBackslashDialect("Snowflake");
             // With nanoseconds, the default, years before 1677 and after 2262 silently become other dates
             options.putIfAbsent("adbc.snowflake.sql.client_option.max_timestamp_precision", "microseconds");
+        } else if (SQL_SERVER_URI.matcher(database).lookingAt()) {
+            database = encryptSqlServer(addLogin(SQL_SERVER_URI, database, user, password));
         } else if (BIGQUERY_URI.matcher(database).lookingAt()) {
             database = addBigQueryDataset(database); // the login is in the URI or on the computer, not a user and password
             dialect = new AdbcDatabricksDialect("BigQuery");
@@ -243,6 +268,8 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             dialect = new AdbcClickHouseDialect();
         } else if (connection.isTrino()) {
             dialect = new AdbcTrinoDialect();
+        } else if (connection.isSqlServer()) {
+            dialect = new AdbcSqlServerDialect();
         } else if (connection.isSpark()) {
             dialect = new AdbcDatabricksDialect("Spark");
         } else if ("Apache DataFusion".equals(connection.getProductName())) {
@@ -305,18 +332,18 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     /**
-     * Next to a URI, the Snowflake driver ignores its options for the user and password. In the URI, the ones given here replace
+     * Next to a URI, the Snowflake driver ignores its options for the user and password, and the SQL Server one has none. In the URI, the ones given here replace
      * those that it may already have.
      */
     @NotNull
-    static String addSnowflakeLogin(@NotNull String uri, @NotNull String user, @NotNull String password) {
-        Matcher parts = SNOWFLAKE_URI.matcher(uri);
+    static String addLogin(@NotNull Pattern pattern, @NotNull String uri, @NotNull String user, @NotNull String password) {
+        Matcher parts = pattern.matcher(uri);
         if (user.isEmpty() && password.isEmpty() || !parts.matches()) {
             return uri;
         }
         String uriUser = user.isEmpty() ? CommonUtils.notEmpty(parts.group("user")) : encode(user);
         String uriPassword = password.isEmpty() ? parts.group("password") : encode(password);
-        return "snowflake://" + uriUser + (uriPassword == null ? "" : ":" + uriPassword) + "@" + parts.group("rest");
+        return parts.group("start") + uriUser + (uriPassword == null ? "" : ":" + uriPassword) + "@" + parts.group("rest");
     }
 
     /**
@@ -396,13 +423,36 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     }
 
     @NotNull
-    String getBinaryLiteral(@NotNull byte[] bytes) {
+    String getBinaryLiteral(@NotNull byte[] bytes, @NotNull String typeName) {
         String hex = HexFormat.of().formatHex(bytes);
+        if (isSqlServer()) {
+            return "GEOMETRY".equals(typeName) || "GEOGRAPHY".equals(typeName) ? getSqlServerGeometry(bytes, typeName) : "0x" + hex;
+        }
+        if (connection.isMariaDB() && "GEOMETRY".equals(typeName)) {
+            return "ST_GeomFromWKB(x'" + hex + "')"; // it does not take bytes
+        }
         if (isSQLite() || isMySQL()) {
             return "x'" + hex + "'";
         }
         // Without a type, as DuckDB also returns BIT and BIGNUM as bytes: it refuses this for them instead of storing another value
         return isResultBuffered() ? "'\\x" + hex + "'" : "'" + hex.replaceAll("..", "\\\\x$0") + "'";
+    }
+
+    /** The driver returns EWKB: WKB with a flag in the type if the reference system comes after it. SQL Server reads only WKB. */
+    @NotNull
+    private static String getSqlServerGeometry(@NotNull byte[] bytes, @NotNull String typeName) {
+        byte[] wkb = bytes;
+        int system = 0;
+        if (bytes.length >= 9) {
+            ByteBuffer source = ByteBuffer.wrap(bytes).order(bytes[0] == 0 ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
+            int type = source.getInt(1);
+            if ((type & EWKB_SYSTEM) != 0) {
+                system = source.getInt(5);
+                wkb = new byte[bytes.length - 4];
+                ByteBuffer.wrap(wkb).order(source.order()).put(bytes[0]).putInt(type & ~EWKB_SYSTEM).put(bytes, 9, bytes.length - 9);
+            }
+        }
+        return typeName.toLowerCase(Locale.ROOT) + "::STGeomFromWKB(0x" + HexFormat.of().formatHex(wkb) + ", " + system + ")";
     }
 
     boolean isMySQL() {
@@ -411,6 +461,10 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
 
     boolean isSQLite() {
         return connection != null && connection.isSQLite();
+    }
+
+    boolean isSqlServer() {
+        return connection != null && connection.isSqlServer();
     }
 
     boolean isTrino() {
@@ -927,6 +981,12 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return exclusiveLock;
     }
 
+    @NotNull
+    private static AdbcObjects.CatalogInfo withoutEmptySchemas(@NotNull AdbcObjects.CatalogInfo catalog) {
+        return new AdbcObjects.CatalogInfo(catalog.name(), catalog.schemas().stream()
+            .filter(schema -> !SQL_SERVER_SCHEMAS.contains(schema.name()) || schema.tables() != null && !schema.tables().isEmpty()).toList());
+    }
+
     @Association
     public List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
         List<AdbcCatalog> cached = catalogs;
@@ -944,7 +1004,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
                     List<AdbcObjects.CatalogInfo> infos = isClickHouse() ? connection.readClickHouseTables()
                         : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc);
                     for (AdbcObjects.CatalogInfo catalogInfo : infos) {
-                        result.add(new AdbcCatalog(this, catalogInfo));
+                        result.add(new AdbcCatalog(this, isSqlServer() ? withoutEmptySchemas(catalogInfo) : catalogInfo));
                     }
                     catalogs = result;
                 }

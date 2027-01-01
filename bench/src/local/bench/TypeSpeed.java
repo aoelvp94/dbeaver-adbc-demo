@@ -21,7 +21,7 @@ import java.util.*;
 public class TypeSpeed {
     static final int WIDE = Integer.parseInt(System.getenv().getOrDefault("SPEED_ROWS", "1000000")), TYPES = Math.min(300000, WIDE);
 
-    /** @param create the start of CREATE TABLE ... AS, %1$s is the table, or null to query without a table; @param rows a source of %s rows with the column i from 0 */
+    /** @param create the start of CREATE TABLE ... AS, or SELECT * INTO ... FROM (, %1$s is the table, or null to query without a table; @param rows a source of %s rows with the column i from 0 */
     record Engine(String create, String rows, String[] wide, String[][] types) {
     }
 
@@ -56,6 +56,15 @@ public class TypeSpeed {
     static final String[][] REDSHIFT_TYPES = {{"bigint", "i::bigint"}, {"float8", "i/3.0::float8"}, {"numeric(18,4)", "(i*1.2345)::numeric(18,4)"}, {"numeric(38,10)", "i::numeric(38,10)"}, {"boolean", "i%2=0"},
         {"varchar short", "'name_'||(i%1000)::varchar"}, {"varchar 32", "md5(i::varchar)"}, {"varchar 512", "repeat(md5(i::varchar),16)"}, {"date", "dateadd(day,(i%9999)::int,'2000-01-01'::date)::date"},
         {"timestamp", "dateadd(second,i::int,'2020-01-01'::timestamp)"}, {"timestamptz", "'2020-01-01 00:00:00+00'::timestamptz+i*interval '1 second'"}};
+    static final String[] MSSQL_WIDE = {"i", "CAST(i % 100000 AS INT)", "i / 3e0", "CAST(i * 1.2345 AS DECIMAL(18,4))", "CONCAT('name_', i)", "CONVERT(VARCHAR(32), HASHBYTES('MD5', CAST(i AS VARCHAR(20))), 2)",
+        "DATEADD(SECOND, i, CAST('2020-01-01 00:00:00.000003' AS DATETIME2(6)))", "TODATETIMEOFFSET(DATEADD(SECOND, i, CAST('2020-01-01' AS DATETIME2(6))), '+00:00')",
+        "DATEADD(DAY, i % 10000, CAST('2000-01-01' AS DATE))", "CAST(i % 2 AS BIT)", "IIF(i % 10 = 0, NULL, i)"};
+    static final String[][] MSSQL_TYPES = {{"bigint", "i"}, {"float", "i/3e0"}, {"decimal(18,4)", "CAST(i*1.2345 AS DECIMAL(18,4))"}, {"decimal(38,10)", "CAST(i AS DECIMAL(38,10))"}, {"money", "CAST(i AS MONEY)"},
+        {"bit", "CAST(i%2 AS BIT)"}, {"varchar short", "CONCAT('name_',i%1000)"}, {"varchar 32", "CONVERT(VARCHAR(32),HASHBYTES('MD5',CAST(i AS VARCHAR(20))),2)"},
+        {"nvarchar 32", "CONVERT(NVARCHAR(32),HASHBYTES('MD5',CAST(i AS VARCHAR(20))),2)"}, {"varchar 512", "CAST(REPLICATE(CONVERT(VARCHAR(32),HASHBYTES('MD5',CAST(i AS VARCHAR(20))),2),16) AS VARCHAR(512))"},
+        {"varbinary", "CAST(HASHBYTES('MD5',CAST(i AS VARCHAR(20))) AS VARBINARY(16))"}, {"date", "DATEADD(DAY,i%9999,CAST('2000-01-01' AS DATE))"}, {"time", "DATEADD(SECOND,i%86400,CAST('00:00' AS TIME(6)))"},
+        {"datetime", "DATEADD(SECOND,i,CAST('2020-01-01' AS DATETIME))"}, {"datetime2(6)", "DATEADD(SECOND,i,CAST('2020-01-01' AS DATETIME2(6)))"},
+        {"datetimeoffset", "TODATETIMEOFFSET(DATEADD(SECOND,i,CAST('2020-01-01' AS DATETIME2(6))),'+00:00')"}, {"uniqueidentifier", "CAST(HASHBYTES('MD5',CAST(i AS VARCHAR(20))) AS UNIQUEIDENTIFIER)"}};
     static final Map<String, Engine> ENGINES = new HashMap<>(Map.of(
         "postgresql", new Engine("CREATE TABLE %s AS ", "generate_series(0, %s - 1) t(i)",
             new String[]{"i::int8", "(i % 100000)::int4", "i / 3.0::float8", "(i * 1.2345)::numeric(18,4)", "'name_' || i", "md5(i::text)", "timestamp '2020-01-01' + i * interval '1.000003 s'",
@@ -93,6 +102,7 @@ public class TypeSpeed {
 
     static {
         ENGINES.put("spark", new Engine("CREATE TABLE %s USING parquet AS ", SPARK_ROWS, SPARK_WIDE, SPARK_TYPES));
+        ENGINES.put("mssql", new Engine("SELECT * INTO %s FROM (", "(SELECT value AS i FROM GENERATE_SERIES(CAST(0 AS BIGINT), CAST(%s - 1 AS BIGINT), CAST(1 AS BIGINT))) n", MSSQL_WIDE, MSSQL_TYPES));
         ENGINES.put("databricks", new Engine(null, SPARK_ROWS, SPARK_WIDE, SPARK_TYPES));
         ENGINES.put("redshift", new Engine("CREATE TABLE %s AS ", MYSQL.rows, REDSHIFT_WIDE, REDSHIFT_TYPES));
     }
@@ -153,7 +163,7 @@ public class TypeSpeed {
 
     static void create(AdbcDataSource ds, Engine e, String table, int rows, String[] columns) throws Exception {
         SnowflakeBench.run(ds, "DROP TABLE IF EXISTS " + table);
-        SnowflakeBench.run(ds, e.create.formatted(table) + select(e, rows, columns));
+        SnowflakeBench.run(ds, e.create.formatted(table) + select(e, rows, columns) + (e.create.endsWith("(") ? ") t" : ""));
     }
 
     static void measure(String engine, String name, String sql, int rows, int warmup, int rounds, Connection jdbc, AdbcNativeConnection c, AdbcDataSource ds) {

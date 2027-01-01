@@ -70,6 +70,17 @@
                     <parameter name="adbc.database-option" value="uri"/>
                 </driver>
                 <driver
+                    id="adbc_mssql"
+                    label="SQL Server (ADBC)"
+                    description="Microsoft SQL Server through Columnar's ADBC driver"
+                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
+                    sampleURL="mssql://host:1433?database=database"
+                    customDriverLoader="true"
+                    categories="sql">
+                    <parameter name="adbc.driver" value="mssql"/>
+                    <parameter name="adbc.database-option" value="uri"/>
+                </driver>
+                <driver
                     id="adbc_databricks"
                     label="Databricks (ADBC)"
                     description="Databricks SQL warehouses through the ADBC Driver Foundry driver"

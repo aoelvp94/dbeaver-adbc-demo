@@ -27,3 +27,27 @@ timestamp                         8.7 ns | 9.2 ns | 9.0 ns | 8.9 ns
 timestamp UTC                     9.6 ns | 11.7 ns | 9.6 ns | 11.1 ns
 timestamp Buenos Aires           18.1 ns | 12.0 ns | 16.4 ns | 11.2 ns
 timestamp New York               21.7 ns | 11.6 ns | 19.1 ns | 11.0 ns
+
+SQL Server 2022 (x86 image, emulated), mssql-jdbc 13.6.3, 2027-01-01, load average 9 to 20
+TypeSpeed mssql ... 5 wide and 3 types: JDBC, driver alone, plugin (medians), then the minimum of each
+mssql      wide_1m                  1295     1669     1834   166 ns/row     0.7x   min 1225 1600 1766
+mssql      bigint                     75       89       92     7 ns/row     0.8x   min 74 84 88
+mssql      float                      76       87       95    27 ns/row     0.8x   min 76 84 84
+mssql      decimal(18,4)              79      238      235   -10 ns/row     0.3x   min 72 232 230
+mssql      decimal(38,10)             93      257      264    22 ns/row     0.4x   min 86 246 248
+mssql      money                      74      214      211   -11 ns/row     0.4x   min 73 209 210
+mssql      bit                        70       78       80     8 ns/row     0.9x   min 70 75 76
+mssql      varchar short              83       97      108    37 ns/row     0.8x   min 79 94 105
+mssql      varchar 32                106      138      134   -13 ns/row     0.8x   min 105 131 120
+mssql      nvarchar 32               163      266      164  -341 ns/row     1.0x   min 127 185 158
+mssql      varchar 512               989      811     1065   846 ns/row     0.9x   min 927 747 1023
+mssql      varbinary                 118      156      127   -97 ns/row     0.9x   min 108 151 125
+mssql      date                       81       89       91     8 ns/row     0.9x   min 70 87 90
+mssql      time                       99      107      105    -5 ns/row     0.9x   min 80 97 103
+mssql      datetime                   90      107      105    -6 ns/row     0.9x   min 73 89 105
+mssql      datetime2(6)               85       89       99    34 ns/row     0.9x   min 81 88 99
+mssql      datetimeoffset            152       99      114    51 ns/row     1.3x   min 150 96 106
+mssql      uniqueidentifier           81      102      107    16 ns/row     0.8x   min 81 93 101
+again:                                  1398     1616     1974   358 ns/row     0.7x   min 1112 1554 1824
+not encrypted, both:                    1139     1500     1772   272 ns/row     0.6x   min 998 1451 1623
+without the decimal column:             1252     1067     1355   288 ns/row     0.9x   min 1120 959 1182

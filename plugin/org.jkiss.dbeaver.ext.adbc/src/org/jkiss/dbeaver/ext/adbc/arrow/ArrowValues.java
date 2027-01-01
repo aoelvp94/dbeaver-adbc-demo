@@ -179,7 +179,7 @@ public final class ArrowValues {
         if (firstRow < 0 || (long) firstRow + rowCount > vector.getValueCount()) {
             return false;
         }
-        if (vector instanceof VarCharVector v) {
+        if (vector instanceof VarCharVector v && !isMariaDBDecimal(v.getField())) {
             return readTexts(v, firstRow, rowCount, out);
         } else if (vector instanceof BitVector v) {
             return readBooleans(v, firstRow, rowCount, out);
@@ -359,7 +359,7 @@ public final class ArrowValues {
         int nanos = (int) (1_000_000_000L / perSecond);
         long address = data.memoryAddress() + 8L * firstRow;
         boolean nullable = hasNulls(vector, firstRow, rowCount);
-        ZoneOffsets offsets = type.getTimezone() == null ? null : new ZoneOffsets(ZoneId.of(type.getTimezone()));
+        ZoneOffsets offsets = type.getTimezone() == null || SqlServerTypes.isLocalTime(vector.getField()) ? null : new ZoneOffsets(ZoneId.of(type.getTimezone()));
         for (int row = 0; row < rowCount; row++) {
             if (!nullable || !vector.isNull(firstRow + row)) {
                 long value = MemoryUtil.getLong(address + 8L * row);
@@ -406,7 +406,8 @@ public final class ArrowValues {
         } else if (vector instanceof Decimal256Vector v) {
             return v::getObject;
         } else if (vector instanceof VarCharVector v) {
-            return row -> new String(v.get(row), StandardCharsets.UTF_8);
+            return isMariaDBDecimal(v.getField()) ? row -> new BigDecimal(new String(v.get(row), StandardCharsets.UTF_8))
+                : row -> new String(v.get(row), StandardCharsets.UTF_8);
         } else if (vector instanceof LargeVarCharVector v) {
             return row -> new String(v.get(row), StandardCharsets.UTF_8);
         } else if (vector instanceof ViewVarCharVector v) {
@@ -455,6 +456,14 @@ public final class ArrowValues {
             ArrowColumnReader element = reader(v.getDataVector(), dictionaries);
             int size = v.getListSize();
             return row -> elements(element, row * size, row * size + size);
+        } else if (vector instanceof StructVector v && SqlServerTypes.isVariant(v.getField())) {
+            ArrowColumnReader value = reader(v.getChild("value"), dictionaries);
+            return row -> SqlServerTypes.variant((byte[]) value.read(row));
+        } else if (vector instanceof StructVector v && isTimestampWithOffset(v.getField())) {
+            ArrowColumnReader time = reader(v.getChild("timestamp"), dictionaries);
+            ArrowColumnReader minutes = reader(v.getChild("offset_minutes"), dictionaries);
+            return row -> ((OffsetDateTime) time.read(row)).withOffsetSameInstant(
+                ZoneOffset.ofTotalSeconds(((Number) minutes.read(row)).intValue() * 60));
         } else if (vector instanceof StructVector v) {
             // Child by child, so NULL fields stay in the map and nested values use the same readers as columns
             List<FieldVector> children = v.getChildrenFromFields();
@@ -504,6 +513,10 @@ public final class ArrowValues {
             && PostgresTypes.textType(field) == null; // converted there
     }
 
+    private static boolean isTimestampWithOffset(Field field) {
+        return "arrow.timestamp_with_offset".equals(field.getMetadata().get("ARROW:extension:name"));
+    }
+
     private static String uuid(byte[] bytes) {
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
         return new UUID(buffer.getLong(), buffer.getLong()).toString();
@@ -512,6 +525,16 @@ public final class ArrowValues {
     /** A MariaDB TIME can be negative or longer than a day, so it is not a Java time. This is its text in MariaDB. */
     private static boolean isMariaDBTime(Field field) {
         return field.getType() instanceof ArrowType.Duration && "time_duration".equals(field.getMetadata().get("mariadb.native_type"));
+    }
+
+    /** The driver returns a DECIMAL with more than 38 digits as text. */
+    private static boolean isMariaDBDecimal(Field field) {
+        return field.getType() instanceof ArrowType.Utf8 && "string".equals(field.getMetadata().get("mariadb.arrow_fallback"))
+            && "DECIMAL".equalsIgnoreCase(field.getMetadata().get("sql.database_type_name"));
+    }
+
+    private static boolean isMySQLGeometry(Field field) {
+        return "true".equals(field.getMetadata().get("mysql.is_spatial")) || "true".equals(field.getMetadata().get("mariadb.is_spatial"));
     }
 
     private static String time(Duration value) {
@@ -523,7 +546,7 @@ public final class ArrowValues {
     private static ArrowColumnReader timestampReader(TimeStampVector v) {
         ArrowType.Timestamp type = (ArrowType.Timestamp) v.getField().getType();
         TimeUnit unit = type.getUnit();
-        if (type.getTimezone() == null) {
+        if (type.getTimezone() == null || SqlServerTypes.isLocalTime(v.getField())) {
             return row -> LocalDateTime.ofInstant(toInstant(v.get(row), unit), ZoneOffset.UTC);
         }
         ZoneId zone = ZoneId.of(type.getTimezone());
@@ -571,6 +594,12 @@ public final class ArrowValues {
     }
 
     public static ArrowColumnType columnType(Field field) {
+        ArrowColumnType arrowType = arrowColumnType(field);
+        ArrowColumnType sqlServerType = SqlServerTypes.columnType(field, arrowType);
+        return sqlServerType == null ? arrowType : sqlServerType;
+    }
+
+    private static ArrowColumnType arrowColumnType(Field field) {
         ArrowType type = field.getType();
         String postgresType = PostgresTypes.textType(field);
         if (postgresType != null) {
@@ -583,6 +612,14 @@ public final class ArrowValues {
             return simple("UUID", Types.OTHER, "STRING");
         } else if (isMariaDBTime(field)) {
             return simple("TIME", Types.OTHER, "STRING");
+        } else if (isMariaDBDecimal(field)) {
+            int precision = Integer.parseInt(field.getMetadata().get("sql.precision"));
+            int scale = Integer.parseInt(field.getMetadata().get("sql.scale"));
+            return new ArrowColumnType("DECIMAL(" + precision + "," + scale + ")", Types.DECIMAL, "NUMERIC", precision, scale, 0);
+        } else if (isMySQLGeometry(field)) {
+            return simple("GEOMETRY", Types.VARBINARY, "BINARY");
+        } else if (isTimestampWithOffset(field)) {
+            return simple("TIMESTAMP WITH TIME ZONE", Types.TIMESTAMP_WITH_TIMEZONE, "DATETIME");
         }
         ArrowColumnType clickHouseType = ClickHouseTypes.columnType(field);
         if (clickHouseType != null) {

@@ -89,6 +89,9 @@ public final class AdbcNativeConnection implements AutoCloseable {
     private static final TypedKey<String> POSTGRESQL_TRANSACTION_STATUS =
         new TypedKey<>("adbc.postgresql.transaction_status", String.class);
 
+    // Without it, the driver returns a DATETIMEOFFSET in UTC
+    private static final TypedKey<String> SQL_SERVER_OFFSETS = new TypedKey<>("mssql.query.datetimeoffset_type", String.class);
+
     private final BufferAllocator allocator;
     private final AdbcDatabase database;
     private final AdbcConnection connection;
@@ -185,6 +188,10 @@ public final class AdbcNativeConnection implements AutoCloseable {
         return zeroDates != null;
     }
 
+    public boolean isMariaDB() {
+        return zeroDates == MARIADB_ZERO_DATES;
+    }
+
     public boolean isClickHouse() {
         return clickHouse;
     }
@@ -222,7 +229,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
 
     /** True for the databases where changing rows was tested. */
     public boolean isEditable() {
-        return copySupported || isMySQL() || isDuckDB() || isSQLite();
+        return copySupported || isMySQL() || isSqlServer() || isDuckDB() || isSQLite();
     }
 
     /** The columns of the primary key of a table, or none, in one of the databases of {@link #isEditable}. */
@@ -236,6 +243,14 @@ public final class AdbcNativeConnection implements AutoCloseable {
         } else if (isMySQL()) {
             query = "SELECT column_name FROM information_schema.key_column_usage WHERE constraint_name = 'PRIMARY' AND table_schema = "
                 + quote(catalog) + " AND table_name = " + quote(table) + " ORDER BY ordinal_position";
+        } else if (isSqlServer()) {
+            String database = "[" + catalog.replace("]", "]]") + "]";
+            query = "SELECT c.name FROM " + database + ".sys.indexes i"
+                + " JOIN " + database + ".sys.objects o ON o.object_id = i.object_id"
+                + " JOIN " + database + ".sys.schemas s ON s.schema_id = o.schema_id"
+                + " JOIN " + database + ".sys.index_columns k ON k.object_id = i.object_id AND k.index_id = i.index_id"
+                + " JOIN " + database + ".sys.columns c ON c.object_id = i.object_id AND c.column_id = k.column_id"
+                + " WHERE i.is_primary_key = 1 AND s.name = N" + quote(schema) + " AND o.name = N" + quote(table) + " ORDER BY k.key_ordinal";
         } else if (isDuckDB()) {
             query = "SELECT unnest(constraint_column_names) FROM duckdb_constraints() WHERE constraint_type = 'PRIMARY KEY' AND database_name = "
                 + quote(catalog) + " AND schema_name = " + quote(schema) + " AND table_name = " + quote(table);
@@ -250,6 +265,11 @@ public final class AdbcNativeConnection implements AutoCloseable {
         return "'" + (isMySQL() ? value.replace("\\", "\\\\") : value).replace("'", "''") + "'";
     }
 
+    /** True for the SQL Server driver. It waits forever if other work starts on the connection while a result is open. */
+    public boolean isSqlServer() {
+        return "Microsoft SQL Server".equals(productName);
+    }
+
     public boolean isSpark() {
         return "Apache Spark".equals(productName);
     }
@@ -261,7 +281,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
 
     /** True if an open result has to be read into memory before other work starts on the connection. */
     public boolean isSingleResult() {
-        return postgresql || isMySQL() || isRedshift() || isTrino() || isGizmoSQL();
+        return postgresql || isMySQL() || isRedshift() || isTrino() || isGizmoSQL() || isSqlServer();
     }
 
     /** The name of the database product, or null if the driver does not know it. */
@@ -275,18 +295,20 @@ public final class AdbcNativeConnection implements AutoCloseable {
     }
 
     /**
-     * Limits the rows of the queries that follow, on MySQL, MariaDB and Snowflake only. Closing a result of the first two reads
+     * Limits the rows of the queries that follow, on MySQL, MariaDB, Snowflake and SQL Server only. Closing a result of the first two reads
      * all of its rows, and a query with two columns of the same name does not work as a subquery. Snowflake computes the whole
-     * result before it returns the first row. A LIMIT in the query has priority on MySQL and MariaDB.
+     * result before it returns the first row. A LIMIT in the query has priority on MySQL and MariaDB. On SQL Server the
+     * limit also applies to the rows that a statement changes, so it is only for queries.
      *
      * @param limit 0 for no limit
      */
     public void limitRows(long limit) throws AdbcException {
-        if (!isMySQL() && !isSnowflake() || limit == rowLimit) {
+        if (!isMySQL() && !isSnowflake() && !isSqlServer() || limit == rowLimit) {
             return;
         }
         try (AdbcStatement statement = connection.createStatement()) {
             statement.setSqlQuery(isMySQL() ? "SET sql_select_limit = " + (limit > 0 ? limit : "DEFAULT")
+                : isSqlServer() ? "SET ROWCOUNT " + Math.min(limit, Integer.MAX_VALUE)
                 : limit > 0 ? "ALTER SESSION SET ROWS_PER_RESULTSET = " + limit : "ALTER SESSION UNSET ROWS_PER_RESULTSET");
             statement.executeUpdate();
             rowLimit = limit;
@@ -357,7 +379,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
      */
     public AdbcStatement createStatement(String queryId) throws AdbcException {
         AdbcStatement statement = connection.createStatement();
-        if (postgresql || isMySQL() || clickHouse) {
+        if (postgresql || isMySQL() || clickHouse || isSqlServer()) {
             try {
                 if (postgresql) {
                     statement.setOption(POSTGRESQL_USE_COPY, "false");
@@ -370,6 +392,8 @@ public final class AdbcNativeConnection implements AutoCloseable {
                     if (clickHouseText) {
                         statement.setOption(CLICKHOUSE_OTHER_TYPES, "text");
                     }
+                } else if (isSqlServer()) {
+                    statement.setOption(SQL_SERVER_OFFSETS, "timestamp_with_offset");
                 } else {
                     statement.setOption(zeroDates, "convert_to_null");
                 }

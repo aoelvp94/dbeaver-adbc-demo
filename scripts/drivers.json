@@ -318,5 +318,31 @@
     "sha256": "560f5c4dfc1c672297dd49c61e90b179d297fa9cdeab702d5bee4600a3fa3188"
    }
   }
+ },
+ "mssql": {
+  "version": "1.9.0",
+  "license": "LicenseRef-PBL",
+  "files": {
+   "linux_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/mssql/v1.9.0/mssql_linux_amd64_v1.9.0.tar.gz",
+    "sha256": "a3cf60069aab7ec8f69c3a209aa6bb244b886cb9a0b331e406276c7c1d6ed8be"
+   },
+   "linux_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mssql/v1.9.0/mssql_linux_arm64_v1.9.0.tar.gz",
+    "sha256": "2a2215f4af7b2e367063eb3c4493da6c39a77afe757abc0c24a903ece0e56646"
+   },
+   "macos_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mssql/v1.9.0/mssql_macos_arm64_v1.9.0.tar.gz",
+    "sha256": "c06a7319ca756b82744ac0a77168d82c25757f3da3ef46a5acb64507badaf4ed"
+   },
+   "windows_amd64": {
+    "url": "https://dbc-cdn.columnar.tech/mssql/v1.9.0/mssql_windows_amd64_v1.9.0.tar.gz",
+    "sha256": "da7439e04e8a0549f29b6086d220e8e690154d1fed18ad486d6cea06f1caedc1"
+   },
+   "windows_arm64": {
+    "url": "https://dbc-cdn.columnar.tech/mssql/v1.9.0/mssql_windows_arm64_v1.9.0.tar.gz",
+    "sha256": "92dd3e336d50199ed8429ba359b1121518cd876d73d7a2d5aab892771e69c2c5"
+   }
+  }
  }
 }

@@ -546,10 +546,10 @@ index 0000000..28ecac3
 +  plugin.xml
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
 new file mode 100644
-index 0000000..e0db9d2
+index 0000000..b23a3a4
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/plugin.xml
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,224 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<?eclipse version="3.2"?>
 +<plugin>
@@ -619,6 +619,17 @@ index 0000000..e0db9d2
 +                    customDriverLoader="true"
 +                    categories="sql">
 +                    <parameter name="adbc.driver" value="mysql"/>
++                    <parameter name="adbc.database-option" value="uri"/>
++                </driver>
++                <driver
++                    id="adbc_mssql"
++                    label="SQL Server (ADBC)"
++                    description="Microsoft SQL Server through Columnar's ADBC driver"
++                    class="org.apache.arrow.adbc.driver.jni.JniDriver"
++                    sampleURL="mssql://host:1433?database=database"
++                    customDriverLoader="true"
++                    categories="sql">
++                    <parameter name="adbc.driver" value="mssql"/>
 +                    <parameter name="adbc.database-option" value="uri"/>
 +                </driver>
 +                <driver
@@ -941,10 +952,10 @@ index 0000000..05291ad
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..c45b247
+index 0000000..b5c9dde
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,572 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1035,6 +1046,9 @@ index 0000000..c45b247
 +        new TypedKey<>("adbc.postgresql.batch_size_hint_bytes", String.class);
 +    private static final TypedKey<String> POSTGRESQL_TRANSACTION_STATUS =
 +        new TypedKey<>("adbc.postgresql.transaction_status", String.class);
++
++    // Without it, the driver returns a DATETIMEOFFSET in UTC
++    private static final TypedKey<String> SQL_SERVER_OFFSETS = new TypedKey<>("mssql.query.datetimeoffset_type", String.class);
 +
 +    private final BufferAllocator allocator;
 +    private final AdbcDatabase database;
@@ -1132,6 +1146,10 @@ index 0000000..c45b247
 +        return zeroDates != null;
 +    }
 +
++    public boolean isMariaDB() {
++        return zeroDates == MARIADB_ZERO_DATES;
++    }
++
 +    public boolean isClickHouse() {
 +        return clickHouse;
 +    }
@@ -1169,7 +1187,7 @@ index 0000000..c45b247
 +
 +    /** True for the databases where changing rows was tested. */
 +    public boolean isEditable() {
-+        return copySupported || isMySQL() || isDuckDB() || isSQLite();
++        return copySupported || isMySQL() || isSqlServer() || isDuckDB() || isSQLite();
 +    }
 +
 +    /** The columns of the primary key of a table, or none, in one of the databases of {@link #isEditable}. */
@@ -1183,6 +1201,14 @@ index 0000000..c45b247
 +        } else if (isMySQL()) {
 +            query = "SELECT column_name FROM information_schema.key_column_usage WHERE constraint_name = 'PRIMARY' AND table_schema = "
 +                + quote(catalog) + " AND table_name = " + quote(table) + " ORDER BY ordinal_position";
++        } else if (isSqlServer()) {
++            String database = "[" + catalog.replace("]", "]]") + "]";
++            query = "SELECT c.name FROM " + database + ".sys.indexes i"
++                + " JOIN " + database + ".sys.objects o ON o.object_id = i.object_id"
++                + " JOIN " + database + ".sys.schemas s ON s.schema_id = o.schema_id"
++                + " JOIN " + database + ".sys.index_columns k ON k.object_id = i.object_id AND k.index_id = i.index_id"
++                + " JOIN " + database + ".sys.columns c ON c.object_id = i.object_id AND c.column_id = k.column_id"
++                + " WHERE i.is_primary_key = 1 AND s.name = N" + quote(schema) + " AND o.name = N" + quote(table) + " ORDER BY k.key_ordinal";
 +        } else if (isDuckDB()) {
 +            query = "SELECT unnest(constraint_column_names) FROM duckdb_constraints() WHERE constraint_type = 'PRIMARY KEY' AND database_name = "
 +                + quote(catalog) + " AND schema_name = " + quote(schema) + " AND table_name = " + quote(table);
@@ -1197,6 +1223,11 @@ index 0000000..c45b247
 +        return "'" + (isMySQL() ? value.replace("\\", "\\\\") : value).replace("'", "''") + "'";
 +    }
 +
++    /** True for the SQL Server driver. It waits forever if other work starts on the connection while a result is open. */
++    public boolean isSqlServer() {
++        return "Microsoft SQL Server".equals(productName);
++    }
++
 +    public boolean isSpark() {
 +        return "Apache Spark".equals(productName);
 +    }
@@ -1208,7 +1239,7 @@ index 0000000..c45b247
 +
 +    /** True if an open result has to be read into memory before other work starts on the connection. */
 +    public boolean isSingleResult() {
-+        return postgresql || isMySQL() || isRedshift() || isTrino() || isGizmoSQL();
++        return postgresql || isMySQL() || isRedshift() || isTrino() || isGizmoSQL() || isSqlServer();
 +    }
 +
 +    /** The name of the database product, or null if the driver does not know it. */
@@ -1222,18 +1253,20 @@ index 0000000..c45b247
 +    }
 +
 +    /**
-+     * Limits the rows of the queries that follow, on MySQL, MariaDB and Snowflake only. Closing a result of the first two reads
++     * Limits the rows of the queries that follow, on MySQL, MariaDB, Snowflake and SQL Server only. Closing a result of the first two reads
 +     * all of its rows, and a query with two columns of the same name does not work as a subquery. Snowflake computes the whole
-+     * result before it returns the first row. A LIMIT in the query has priority on MySQL and MariaDB.
++     * result before it returns the first row. A LIMIT in the query has priority on MySQL and MariaDB. On SQL Server the
++     * limit also applies to the rows that a statement changes, so it is only for queries.
 +     *
 +     * @param limit 0 for no limit
 +     */
 +    public void limitRows(long limit) throws AdbcException {
-+        if (!isMySQL() && !isSnowflake() || limit == rowLimit) {
++        if (!isMySQL() && !isSnowflake() && !isSqlServer() || limit == rowLimit) {
 +            return;
 +        }
 +        try (AdbcStatement statement = connection.createStatement()) {
 +            statement.setSqlQuery(isMySQL() ? "SET sql_select_limit = " + (limit > 0 ? limit : "DEFAULT")
++                : isSqlServer() ? "SET ROWCOUNT " + Math.min(limit, Integer.MAX_VALUE)
 +                : limit > 0 ? "ALTER SESSION SET ROWS_PER_RESULTSET = " + limit : "ALTER SESSION UNSET ROWS_PER_RESULTSET");
 +            statement.executeUpdate();
 +            rowLimit = limit;
@@ -1304,7 +1337,7 @@ index 0000000..c45b247
 +     */
 +    public AdbcStatement createStatement(String queryId) throws AdbcException {
 +        AdbcStatement statement = connection.createStatement();
-+        if (postgresql || isMySQL() || clickHouse) {
++        if (postgresql || isMySQL() || clickHouse || isSqlServer()) {
 +            try {
 +                if (postgresql) {
 +                    statement.setOption(POSTGRESQL_USE_COPY, "false");
@@ -1317,6 +1350,8 @@ index 0000000..c45b247
 +                    if (clickHouseText) {
 +                        statement.setOption(CLICKHOUSE_OTHER_TYPES, "text");
 +                    }
++                } else if (isSqlServer()) {
++                    statement.setOption(SQL_SERVER_OFFSETS, "timestamp_with_offset");
 +                } else {
 +                    statement.setOption(zeroDates, "convert_to_null");
 +                }
@@ -1675,10 +1710,10 @@ index 0000000..c1f3014
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
 new file mode 100644
-index 0000000..61410e4
+index 0000000..f0e75cf
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ArrowValues.java
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,668 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1860,7 +1895,7 @@ index 0000000..61410e4
 +        if (firstRow < 0 || (long) firstRow + rowCount > vector.getValueCount()) {
 +            return false;
 +        }
-+        if (vector instanceof VarCharVector v) {
++        if (vector instanceof VarCharVector v && !isMariaDBDecimal(v.getField())) {
 +            return readTexts(v, firstRow, rowCount, out);
 +        } else if (vector instanceof BitVector v) {
 +            return readBooleans(v, firstRow, rowCount, out);
@@ -2040,7 +2075,7 @@ index 0000000..61410e4
 +        int nanos = (int) (1_000_000_000L / perSecond);
 +        long address = data.memoryAddress() + 8L * firstRow;
 +        boolean nullable = hasNulls(vector, firstRow, rowCount);
-+        ZoneOffsets offsets = type.getTimezone() == null ? null : new ZoneOffsets(ZoneId.of(type.getTimezone()));
++        ZoneOffsets offsets = type.getTimezone() == null || SqlServerTypes.isLocalTime(vector.getField()) ? null : new ZoneOffsets(ZoneId.of(type.getTimezone()));
 +        for (int row = 0; row < rowCount; row++) {
 +            if (!nullable || !vector.isNull(firstRow + row)) {
 +                long value = MemoryUtil.getLong(address + 8L * row);
@@ -2087,7 +2122,8 @@ index 0000000..61410e4
 +        } else if (vector instanceof Decimal256Vector v) {
 +            return v::getObject;
 +        } else if (vector instanceof VarCharVector v) {
-+            return row -> new String(v.get(row), StandardCharsets.UTF_8);
++            return isMariaDBDecimal(v.getField()) ? row -> new BigDecimal(new String(v.get(row), StandardCharsets.UTF_8))
++                : row -> new String(v.get(row), StandardCharsets.UTF_8);
 +        } else if (vector instanceof LargeVarCharVector v) {
 +            return row -> new String(v.get(row), StandardCharsets.UTF_8);
 +        } else if (vector instanceof ViewVarCharVector v) {
@@ -2136,6 +2172,14 @@ index 0000000..61410e4
 +            ArrowColumnReader element = reader(v.getDataVector(), dictionaries);
 +            int size = v.getListSize();
 +            return row -> elements(element, row * size, row * size + size);
++        } else if (vector instanceof StructVector v && SqlServerTypes.isVariant(v.getField())) {
++            ArrowColumnReader value = reader(v.getChild("value"), dictionaries);
++            return row -> SqlServerTypes.variant((byte[]) value.read(row));
++        } else if (vector instanceof StructVector v && isTimestampWithOffset(v.getField())) {
++            ArrowColumnReader time = reader(v.getChild("timestamp"), dictionaries);
++            ArrowColumnReader minutes = reader(v.getChild("offset_minutes"), dictionaries);
++            return row -> ((OffsetDateTime) time.read(row)).withOffsetSameInstant(
++                ZoneOffset.ofTotalSeconds(((Number) minutes.read(row)).intValue() * 60));
 +        } else if (vector instanceof StructVector v) {
 +            // Child by child, so NULL fields stay in the map and nested values use the same readers as columns
 +            List<FieldVector> children = v.getChildrenFromFields();
@@ -2185,6 +2229,10 @@ index 0000000..61410e4
 +            && PostgresTypes.textType(field) == null; // converted there
 +    }
 +
++    private static boolean isTimestampWithOffset(Field field) {
++        return "arrow.timestamp_with_offset".equals(field.getMetadata().get("ARROW:extension:name"));
++    }
++
 +    private static String uuid(byte[] bytes) {
 +        ByteBuffer buffer = ByteBuffer.wrap(bytes);
 +        return new UUID(buffer.getLong(), buffer.getLong()).toString();
@@ -2193,6 +2241,16 @@ index 0000000..61410e4
 +    /** A MariaDB TIME can be negative or longer than a day, so it is not a Java time. This is its text in MariaDB. */
 +    private static boolean isMariaDBTime(Field field) {
 +        return field.getType() instanceof ArrowType.Duration && "time_duration".equals(field.getMetadata().get("mariadb.native_type"));
++    }
++
++    /** The driver returns a DECIMAL with more than 38 digits as text. */
++    private static boolean isMariaDBDecimal(Field field) {
++        return field.getType() instanceof ArrowType.Utf8 && "string".equals(field.getMetadata().get("mariadb.arrow_fallback"))
++            && "DECIMAL".equalsIgnoreCase(field.getMetadata().get("sql.database_type_name"));
++    }
++
++    private static boolean isMySQLGeometry(Field field) {
++        return "true".equals(field.getMetadata().get("mysql.is_spatial")) || "true".equals(field.getMetadata().get("mariadb.is_spatial"));
 +    }
 +
 +    private static String time(Duration value) {
@@ -2204,7 +2262,7 @@ index 0000000..61410e4
 +    private static ArrowColumnReader timestampReader(TimeStampVector v) {
 +        ArrowType.Timestamp type = (ArrowType.Timestamp) v.getField().getType();
 +        TimeUnit unit = type.getUnit();
-+        if (type.getTimezone() == null) {
++        if (type.getTimezone() == null || SqlServerTypes.isLocalTime(v.getField())) {
 +            return row -> LocalDateTime.ofInstant(toInstant(v.get(row), unit), ZoneOffset.UTC);
 +        }
 +        ZoneId zone = ZoneId.of(type.getTimezone());
@@ -2252,6 +2310,12 @@ index 0000000..61410e4
 +    }
 +
 +    public static ArrowColumnType columnType(Field field) {
++        ArrowColumnType arrowType = arrowColumnType(field);
++        ArrowColumnType sqlServerType = SqlServerTypes.columnType(field, arrowType);
++        return sqlServerType == null ? arrowType : sqlServerType;
++    }
++
++    private static ArrowColumnType arrowColumnType(Field field) {
 +        ArrowType type = field.getType();
 +        String postgresType = PostgresTypes.textType(field);
 +        if (postgresType != null) {
@@ -2264,6 +2328,14 @@ index 0000000..61410e4
 +            return simple("UUID", Types.OTHER, "STRING");
 +        } else if (isMariaDBTime(field)) {
 +            return simple("TIME", Types.OTHER, "STRING");
++        } else if (isMariaDBDecimal(field)) {
++            int precision = Integer.parseInt(field.getMetadata().get("sql.precision"));
++            int scale = Integer.parseInt(field.getMetadata().get("sql.scale"));
++            return new ArrowColumnType("DECIMAL(" + precision + "," + scale + ")", Types.DECIMAL, "NUMERIC", precision, scale, 0);
++        } else if (isMySQLGeometry(field)) {
++            return simple("GEOMETRY", Types.VARBINARY, "BINARY");
++        } else if (isTimestampWithOffset(field)) {
++            return simple("TIMESTAMP WITH TIME ZONE", Types.TIMESTAMP_WITH_TIMEZONE, "DATETIME");
 +        }
 +        ArrowColumnType clickHouseType = ClickHouseTypes.columnType(field);
 +        if (clickHouseType != null) {
@@ -2958,6 +3030,143 @@ index 0000000..6eeed89
 +                }
 +            }
 +        }
++    }
++}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerTypes.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerTypes.java
+new file mode 100644
+index 0000000..156522c
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerTypes.java
+@@ -0,0 +1,131 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.vector.types.pojo.ArrowType;
++import org.apache.arrow.vector.types.pojo.Field;
++
++import java.math.BigDecimal;
++import java.math.BigInteger;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.charset.StandardCharsets;
++import java.sql.Types;
++import java.time.Instant;
++import java.time.LocalDate;
++import java.time.LocalTime;
++import java.time.ZoneOffset;
++import java.time.temporal.ChronoUnit;
++import java.util.HexFormat;
++import java.util.Set;
++import java.util.UUID;
++
++/** SQL Server types. The driver puts their names in the metadata of the columns. */
++final class SqlServerTypes {
++
++    private static final Set<String> LOCAL_TIMES = Set.of("DATETIME", "DATETIME2", "SMALLDATETIME");
++
++    private SqlServerTypes() {
++    }
++
++    /** The type as SQL Server names it, or null for other databases. */
++    private static String typeName(Field field) {
++        return field.getMetadata() == null ? null : field.getMetadata().get("MSSQL:type");
++    }
++
++    /** True for dates with a time that have no time zone. The driver says that they are in UTC. */
++    static boolean isLocalTime(Field field) {
++        String type = typeName(field);
++        return type != null && LOCAL_TIMES.contains(type);
++    }
++
++    static boolean isVariant(Field field) {
++        return field.getType() instanceof ArrowType.Struct && "SQL_VARIANT".equals(typeName(field));
++    }
++
++    /** Null for other databases. */
++    static ArrowColumnType columnType(Field field, ArrowColumnType arrowType) {
++        String type = typeName(field);
++        if (type == null) {
++            return null;
++        } else if (isLocalTime(field)) {
++            return ArrowValues.simple(type, Types.TIMESTAMP, "DATETIME");
++        } else if (isVariant(field)) {
++            return ArrowValues.simple(type, Types.OTHER, "STRING");
++        }
++        return new ArrowColumnType(
++            type, arrowType.sqlType(), arrowType.dataKind(), arrowType.precision(), arrowType.scale(), arrowType.maxLength());
++    }
++
++    /**
++     * The text of a value in the Parquet format for variants, which the driver uses for SQL_VARIANT. That type has only
++     * single values, so there are no objects or lists.
++     */
++    static String variant(byte[] bytes) {
++        ByteBuffer value = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
++        int header = value.get() & 0xFF;
++        if ((header & 3) == 1) {
++            return text(value, header >> 2);
++        } else if ((header & 3) != 0) {
++            throw new IllegalArgumentException("Unexpected kind of SQL_VARIANT value");
++        }
++        return switch (header >> 2) {
++            case 0 -> null;
++            case 1 -> "1"; // BIT
++            case 2 -> "0";
++            case 3 -> String.valueOf(value.get());
++            case 4 -> String.valueOf(value.getShort());
++            case 5 -> String.valueOf(value.getInt());
++            case 6 -> String.valueOf(value.getLong());
++            case 7 -> String.valueOf(value.getDouble());
++            case 8 -> decimal(value, 4);
++            case 9 -> decimal(value, 8);
++            case 10 -> decimal(value, 16);
++            case 11 -> LocalDate.ofEpochDay(value.getInt()).toString();
++            case 12 -> instant(value.getLong(), 1_000_000).atOffset(ZoneOffset.UTC).toString();
++            case 13 -> instant(value.getLong(), 1_000_000).atOffset(ZoneOffset.UTC).toLocalDateTime().toString();
++            case 14 -> String.valueOf(value.getFloat());
++            case 15 -> "0x" + HexFormat.of().withUpperCase().formatHex(bytes, 5, 5 + value.getInt());
++            case 16 -> text(value, value.getInt());
++            case 17 -> LocalTime.MIDNIGHT.plus(value.getLong(), ChronoUnit.MICROS).toString();
++            case 18 -> instant(value.getLong(), 1_000_000_000).atOffset(ZoneOffset.UTC).toString();
++            case 19 -> instant(value.getLong(), 1_000_000_000).atOffset(ZoneOffset.UTC).toLocalDateTime().toString();
++            case 20 -> {
++                value.order(ByteOrder.BIG_ENDIAN);
++                yield new UUID(value.getLong(), value.getLong()).toString();
++            }
++            default -> throw new IllegalArgumentException("Unexpected type of SQL_VARIANT value: " + (header >> 2));
++        };
++    }
++
++    private static String text(ByteBuffer value, int length) {
++        return new String(value.array(), value.position(), length, StandardCharsets.UTF_8);
++    }
++
++    private static String decimal(ByteBuffer value, int width) {
++        int scale = value.get();
++        byte[] unscaled = new byte[width];
++        for (int i = width - 1; i >= 0; i--) {
++            unscaled[i] = value.get();
++        }
++        return new BigDecimal(new BigInteger(unscaled), scale).toPlainString();
++    }
++
++    private static Instant instant(long value, long perSecond) {
++        return Instant.ofEpochSecond(Math.floorDiv(value, perSecond), Math.floorMod(value, perSecond) * (1_000_000_000L / perSecond));
 +    }
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ZoneOffsets.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/ZoneOffsets.java
@@ -3896,10 +4105,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..01b6116
+index 0000000..9bb3037
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,988 @@
+@@ -0,0 +1,1048 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3953,6 +4162,8 @@ index 0000000..01b6116
 +import java.io.IOException;
 +import java.net.URLDecoder;
 +import java.net.URLEncoder;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
 +import java.nio.charset.StandardCharsets;
 +import java.util.*;
 +import java.util.concurrent.ConcurrentHashMap;
@@ -3975,7 +4186,14 @@ index 0000000..01b6116
 +    private static final Pattern DATABRICKS_URI = Pattern.compile("databricks://");
 +    private static final Pattern BIGQUERY_URI = Pattern.compile("bigquery://");
 +    private static final Pattern BIGQUERY_DATASET = Pattern.compile("[?&]DatasetId=[^&]");
-+    private static final Pattern SNOWFLAKE_URI = Pattern.compile("snowflake://(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
++    private static final int EWKB_SYSTEM = 0x20000000;
++    // Every SQL Server database has these
++    private static final Set<String> SQL_SERVER_SCHEMAS = Set.of(
++        "INFORMATION_SCHEMA", "guest", "sys", "db_accessadmin", "db_backupoperator", "db_datareader", "db_datawriter",
++        "db_ddladmin", "db_denydatareader", "db_denydatawriter", "db_owner", "db_securityadmin");
++    private static final Pattern SQL_SERVER_URI = Pattern.compile(
++        "(?<start>(?:mssql|sqlserver)://)(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)", Pattern.CASE_INSENSITIVE);
++    private static final Pattern SNOWFLAKE_URI = Pattern.compile("(?<start>snowflake://)(?:(?<user>[^:@/?]*)(?::(?<password>[^@/?]*))?@)?(?<rest>.*)");
 +    private static final Pattern DRIVER_NAME = Pattern.compile("[\\w-]+");
 +    private static final Pattern MANIFEST_FOUND = Pattern.compile("^\\s*found .+ but:", Pattern.MULTILINE);
 +    private static final Pattern DATABRICKS_LOGIN = Pattern.compile("@|[?&](?:authType|accessToken|clientI[dD])=");
@@ -4065,6 +4283,20 @@ index 0000000..01b6116
 +        return uri + (query < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "sslmode=require";
 +    }
 +
++    /**
++     * By default, the SQL Server driver encrypts only the login. This encrypts everything, unless the URI has the setting, and
++     * accepts the certificate that a server makes for itself, as the driver does.
++     */
++    @NotNull
++    static String encryptSqlServer(@NotNull String uri) {
++        if (Pattern.compile("[?&]encrypt=", Pattern.CASE_INSENSITIVE).matcher(uri).find()) {
++            return uri;
++        }
++        String result = uri + (uri.indexOf('?') < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "encrypt=true";
++        return Pattern.compile("[?&]trustservercertificate=", Pattern.CASE_INSENSITIVE).matcher(uri).find()
++            ? result : result + "&TrustServerCertificate=true";
++    }
++
 +    @Override
 +    public void initialize(@NotNull DBRProgressMonitor monitor) throws DBException {
 +        DBPConnectionConfiguration connectionInfo = container.getActualConnectionConfiguration();
@@ -4097,10 +4329,12 @@ index 0000000..01b6116
 +            database = addDatabricksLogin(database, password, options);
 +            dialect = new AdbcDatabricksDialect("Databricks");
 +        } else if (SNOWFLAKE_URI.matcher(database).lookingAt()) {
-+            database = addSnowflakeLogin(database, user, password);
++            database = addLogin(SNOWFLAKE_URI, database, user, password);
 +            dialect = new AdbcBackslashDialect("Snowflake");
 +            // With nanoseconds, the default, years before 1677 and after 2262 silently become other dates
 +            options.putIfAbsent("adbc.snowflake.sql.client_option.max_timestamp_precision", "microseconds");
++        } else if (SQL_SERVER_URI.matcher(database).lookingAt()) {
++            database = encryptSqlServer(addLogin(SQL_SERVER_URI, database, user, password));
 +        } else if (BIGQUERY_URI.matcher(database).lookingAt()) {
 +            database = addBigQueryDataset(database); // the login is in the URI or on the computer, not a user and password
 +            dialect = new AdbcDatabricksDialect("BigQuery");
@@ -4145,6 +4379,8 @@ index 0000000..01b6116
 +            dialect = new AdbcClickHouseDialect();
 +        } else if (connection.isTrino()) {
 +            dialect = new AdbcTrinoDialect();
++        } else if (connection.isSqlServer()) {
++            dialect = new AdbcSqlServerDialect();
 +        } else if (connection.isSpark()) {
 +            dialect = new AdbcDatabricksDialect("Spark");
 +        } else if ("Apache DataFusion".equals(connection.getProductName())) {
@@ -4207,18 +4443,18 @@ index 0000000..01b6116
 +    }
 +
 +    /**
-+     * Next to a URI, the Snowflake driver ignores its options for the user and password. In the URI, the ones given here replace
++     * Next to a URI, the Snowflake driver ignores its options for the user and password, and the SQL Server one has none. In the URI, the ones given here replace
 +     * those that it may already have.
 +     */
 +    @NotNull
-+    static String addSnowflakeLogin(@NotNull String uri, @NotNull String user, @NotNull String password) {
-+        Matcher parts = SNOWFLAKE_URI.matcher(uri);
++    static String addLogin(@NotNull Pattern pattern, @NotNull String uri, @NotNull String user, @NotNull String password) {
++        Matcher parts = pattern.matcher(uri);
 +        if (user.isEmpty() && password.isEmpty() || !parts.matches()) {
 +            return uri;
 +        }
 +        String uriUser = user.isEmpty() ? CommonUtils.notEmpty(parts.group("user")) : encode(user);
 +        String uriPassword = password.isEmpty() ? parts.group("password") : encode(password);
-+        return "snowflake://" + uriUser + (uriPassword == null ? "" : ":" + uriPassword) + "@" + parts.group("rest");
++        return parts.group("start") + uriUser + (uriPassword == null ? "" : ":" + uriPassword) + "@" + parts.group("rest");
 +    }
 +
 +    /**
@@ -4298,13 +4534,36 @@ index 0000000..01b6116
 +    }
 +
 +    @NotNull
-+    String getBinaryLiteral(@NotNull byte[] bytes) {
++    String getBinaryLiteral(@NotNull byte[] bytes, @NotNull String typeName) {
 +        String hex = HexFormat.of().formatHex(bytes);
++        if (isSqlServer()) {
++            return "GEOMETRY".equals(typeName) || "GEOGRAPHY".equals(typeName) ? getSqlServerGeometry(bytes, typeName) : "0x" + hex;
++        }
++        if (connection.isMariaDB() && "GEOMETRY".equals(typeName)) {
++            return "ST_GeomFromWKB(x'" + hex + "')"; // it does not take bytes
++        }
 +        if (isSQLite() || isMySQL()) {
 +            return "x'" + hex + "'";
 +        }
 +        // Without a type, as DuckDB also returns BIT and BIGNUM as bytes: it refuses this for them instead of storing another value
 +        return isResultBuffered() ? "'\\x" + hex + "'" : "'" + hex.replaceAll("..", "\\\\x$0") + "'";
++    }
++
++    /** The driver returns EWKB: WKB with a flag in the type if the reference system comes after it. SQL Server reads only WKB. */
++    @NotNull
++    private static String getSqlServerGeometry(@NotNull byte[] bytes, @NotNull String typeName) {
++        byte[] wkb = bytes;
++        int system = 0;
++        if (bytes.length >= 9) {
++            ByteBuffer source = ByteBuffer.wrap(bytes).order(bytes[0] == 0 ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
++            int type = source.getInt(1);
++            if ((type & EWKB_SYSTEM) != 0) {
++                system = source.getInt(5);
++                wkb = new byte[bytes.length - 4];
++                ByteBuffer.wrap(wkb).order(source.order()).put(bytes[0]).putInt(type & ~EWKB_SYSTEM).put(bytes, 9, bytes.length - 9);
++            }
++        }
++        return typeName.toLowerCase(Locale.ROOT) + "::STGeomFromWKB(0x" + HexFormat.of().formatHex(wkb) + ", " + system + ")";
 +    }
 +
 +    boolean isMySQL() {
@@ -4313,6 +4572,10 @@ index 0000000..01b6116
 +
 +    boolean isSQLite() {
 +        return connection != null && connection.isSQLite();
++    }
++
++    boolean isSqlServer() {
++        return connection != null && connection.isSqlServer();
 +    }
 +
 +    boolean isTrino() {
@@ -4829,6 +5092,12 @@ index 0000000..01b6116
 +        return exclusiveLock;
 +    }
 +
++    @NotNull
++    private static AdbcObjects.CatalogInfo withoutEmptySchemas(@NotNull AdbcObjects.CatalogInfo catalog) {
++        return new AdbcObjects.CatalogInfo(catalog.name(), catalog.schemas().stream()
++            .filter(schema -> !SQL_SERVER_SCHEMAS.contains(schema.name()) || schema.tables() != null && !schema.tables().isEmpty()).toList());
++    }
++
 +    @Association
 +    public List<AdbcCatalog> getCatalogs(@NotNull DBRProgressMonitor monitor) throws DBException {
 +        List<AdbcCatalog> cached = catalogs;
@@ -4846,7 +5115,7 @@ index 0000000..01b6116
 +                    List<AdbcObjects.CatalogInfo> infos = isClickHouse() ? connection.readClickHouseTables()
 +                        : lazy ? AdbcObjects.readSchemas(adbc) : AdbcObjects.readTables(adbc);
 +                    for (AdbcObjects.CatalogInfo catalogInfo : infos) {
-+                        result.add(new AdbcCatalog(this, catalogInfo));
++                        result.add(new AdbcCatalog(this, isSqlServer() ? withoutEmptySchemas(catalogInfo) : catalogInfo));
 +                    }
 +                    catalogs = result;
 +                }
@@ -5721,10 +5990,10 @@ index 0000000..afe4982
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcRowChanges.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcRowChanges.java
 new file mode 100644
-index 0000000..57d758d
+index 0000000..c2e953c
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcRowChanges.java
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,326 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -5775,6 +6044,7 @@ index 0000000..57d758d
 +import java.util.Date;
 +import java.util.List;
 +import java.util.Map;
++import java.util.Set;
 +import java.util.StringJoiner;
 +import java.util.regex.Matcher;
 +import java.util.regex.Pattern;
@@ -5791,6 +6061,8 @@ index 0000000..57d758d
 +
 +    private static final Pattern DIGITS = Pattern.compile("\\d+");
 +    private static final Pattern UTC_TIME = Pattern.compile("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d[\\d:.]*Z");
++    private static final Pattern NO_SECONDS = Pattern.compile("(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d)(Z|[+-]\\d\\d:\\d\\d)?");
++    private static final Pattern EXPONENT = Pattern.compile("[+-]?\\d+(?:\\.\\d+)?[eE][+-]?\\d{1,2}");
 +    private static final Pattern INTERVAL = Pattern.compile(
 +        "P(?:(-?\\d+)Y)?(?:(-?\\d+)M)?(?:(-?\\d+)D)? PT(?:(-?\\d+)H)?(?:(-?\\d+)M)?(?:(-?[\\d.]+)S)?");
 +    private static final String[] INTERVAL_UNITS = {"years", "months", "days", "hours", "minutes", "seconds"};
@@ -5979,7 +6251,7 @@ index 0000000..57d758d
 +            }
 +            if (value instanceof DBDContent content) {
 +                try (InputStream stream = content.getContents(session.getProgressMonitor()).getContentStream()) {
-+                    return dataSource.getBinaryLiteral(stream.readAllBytes());
++                    return dataSource.getBinaryLiteral(stream.readAllBytes(), attribute.getTypeName());
 +                }
 +            }
 +        } catch (DBCException e) {
@@ -5988,7 +6260,7 @@ index 0000000..57d758d
 +            throw new DBCException("Cannot read the value of column '" + attribute.getName() + "'", e);
 +        }
 +        if (value instanceof byte[] bytes) { // SQLite has them in any column
-+            return dataSource.getBinaryLiteral(bytes);
++            return dataSource.getBinaryLiteral(bytes, attribute.getTypeName());
 +        }
 +        if (attribute.getDataKind().isComplex() && !(value instanceof CharSequence)) {
 +            throw new DBCException("Cannot write the type of column '" + attribute.getName() + "' (" + attribute.getTypeName() + ")");
@@ -6015,7 +6287,21 @@ index 0000000..57d758d
 +        if (dataSource.isMySQL() && UTC_TIME.matcher(text).matches()) {
 +            text = text.substring(0, text.length() - 1);
 +        }
++        if (dataSource.isSqlServer()) {
++            text = sqlServerText(attribute, text);
++        }
 +        return dialect.getQuotedString("INTERVAL".equals(attribute.getTypeName()) ? intervalText(text) : text);
++    }
++
++    /** SQL Server reads a date with a T only with seconds, which Java leaves out if they are zero, and no exponent for a DECIMAL. */
++    @NotNull
++    private static String sqlServerText(@NotNull DBSAttributeBase attribute, @NotNull String text) {
++        if (attribute.getDataKind() == DBPDataKind.DATETIME) {
++            Matcher time = NO_SECONDS.matcher(text);
++            return time.matches() ? time.group(1) + ":00" + CommonUtils.notEmpty(time.group(2)) : text;
++        }
++        boolean decimal = attribute.getDataKind() == DBPDataKind.NUMERIC && !Set.of("FLOAT", "REAL").contains(attribute.getTypeName());
++        return decimal && EXPONENT.matcher(text).matches() ? new BigDecimal(text).toPlainString() : text;
 +    }
 +
 +    /** Arrow shows an interval as P1D PT2H. DuckDB reads only the form with words. */
@@ -6177,7 +6463,7 @@ index 0000000..c2a34da
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcServerAddress.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcServerAddress.java
 new file mode 100644
-index 0000000..d74f64d
+index 0000000..09bc873
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcServerAddress.java
 @@ -0,0 +1,64 @@
@@ -6217,7 +6503,7 @@ index 0000000..d74f64d
 +        "(?<start>(?<scheme>[A-Za-z][\\w+.-]*)://(?:[^/?#]*@)?)(?<host>\\[[^\\]/?#]+]|[^\\[\\]:/?#@,]+)(?::(?<port>\\d{1,5}))?(?<rest>(?:[/?#].*)?)",
 +        Pattern.DOTALL);
 +    private static final Map<String, Integer> DEFAULT_PORTS = Map.of(
-+        "postgresql", 5432, "postgres", 5432, "redshift", 5439, "mysql", 3306, "mariadb", 3306, "http", 80, "https", 443);
++        "postgresql", 5432, "postgres", 5432, "redshift", 5439, "mysql", 3306, "mariadb", 3306, "mssql", 1433, "sqlserver", 1433, "http", 80, "https", 443);
 +
 +    /** Returns null if the URI has no single server, or no port and the usual one is not known. */
 +    @Nullable
@@ -6327,12 +6613,129 @@ index 0000000..916f8a9
 +        }
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSqlServerDialect.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSqlServerDialect.java
+new file mode 100644
+index 0000000..6c9d6b1
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcSqlServerDialect.java
+@@ -0,0 +1,111 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.model;
++
++import org.jkiss.code.NotNull;
++import org.jkiss.code.Nullable;
++import org.jkiss.dbeaver.model.DBPDataKind;
++import org.jkiss.dbeaver.model.struct.DBSTypedObject;
++
++import java.util.regex.Pattern;
++
++public class AdbcSqlServerDialect extends AdbcDialect {
++
++    private static final String[][] IDENTIFIER_QUOTES = {{"[", "]"}, {"\"", "\""}};
++    private static final String[] SCRIPT_DELIMITERS = {";", "GO"};
++    private static final String[] EXECUTE_KEYWORDS = {"EXEC", "EXECUTE"};
++    private static final Pattern NOT_ASCII = Pattern.compile("[^\\x00-\\x7F]");
++    private static final Pattern CONTINUED_LINE = Pattern.compile("\\\\(\\r?\\n)");
++
++    @NotNull
++    @Override
++    public String getDialectName() {
++        return "SQL Server";
++    }
++
++    @Nullable
++    @Override
++    public String[][] getIdentifierQuoteStrings() {
++        return IDENTIFIER_QUOTES;
++    }
++
++    @NotNull
++    @Override
++    protected String quoteIdentifier(@NotNull String str, @NotNull String[][] quoteStrings) {
++        return "[" + str.replace("]", "]]") + "]";
++    }
++
++    @NotNull
++    @Override
++    public String[] getScriptDelimiters() {
++        return SCRIPT_DELIMITERS;
++    }
++
++    /** For newer versions of DBeaver; 26.0 does not have it. */
++    @NotNull
++    public String[] getBatchDelimiters() {
++        return new String[]{"GO"};
++    }
++
++    /** MERGE needs its semicolon. */
++    @Override
++    public boolean isDelimiterAfterQuery() {
++        return true;
++    }
++
++    @NotNull
++    @Override
++    public String[] getExecuteKeywords() {
++        return EXECUTE_KEYWORDS;
++    }
++
++    /**
++     * Without the N, characters outside the code page of the database become question marks. With it, a filter on a VARCHAR
++     * column may not use its index, so only text that needs it has it. SQL Server removes a backslash at the end of a
++     * line, together with the line break, so such a text has to be put together.
++     */
++    @NotNull
++    @Override
++    public String getQuotedString(@NotNull String string) {
++        String prefix = NOT_ASCII.matcher(string).find() ? "N'" : "'";
++        String literal = prefix + escapeString(string) + "'";
++        if (!CONTINUED_LINE.matcher(string).find()) {
++            return literal;
++        }
++        // Short strings together are cut at 8000 bytes, unless one is of a type without that limit
++        return "(CAST('' AS NVARCHAR(MAX)) + " + CONTINUED_LINE.matcher(literal).replaceAll("\\\\' + " + prefix + "$1") + ")";
++    }
++
++    @Override
++    public boolean isQuotedString(@NotNull String string) {
++        return super.isQuotedString(string.startsWith("N'") ? string.substring(1) : string);
++    }
++
++    /** SQL Server has no words for true and false. */
++    @NotNull
++    @Override
++    public String escapeScriptValue(DBSTypedObject attribute, @NotNull Object value, @NotNull String strValue) {
++        if (value instanceof Boolean || attribute.getDataKind() == DBPDataKind.BOOLEAN) {
++            if ("true".equalsIgnoreCase(strValue)) {
++                return "1";
++            } else if ("false".equalsIgnoreCase(strValue)) {
++                return "0";
++            }
++        }
++        return super.escapeScriptValue(attribute, value, strValue);
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..8db5732
+index 0000000..03c0d1c
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,285 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -6382,6 +6785,8 @@ index 0000000..8db5732
 +    // Not allowed in a subquery, or several statements. May also match in a string or a name; the query then runs as is
 +    private static final Pattern NOT_IN_SUBQUERY = Pattern.compile(
 +        ";|\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE)\\b", Pattern.CASE_INSENSITIVE);
++    private static final Pattern SQL_SERVER_CHANGE = Pattern.compile(
++        "\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|FOR\\s+(?:XML|JSON))\\b", Pattern.CASE_INSENSITIVE);
 +    // Limits that a query may already have, and locks, which come after a limit. May also match in a string or a name
 +    private static final Pattern HAS_LIMIT = Pattern.compile("\\b(?:LIMIT|TOP|OFFSET|FETCH|FOR)\\b", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
@@ -6432,7 +6837,7 @@ index 0000000..8db5732
 +    public boolean executeStatement() throws DBCException {
 +        try {
 +            return getSession().getDataSource().executeExclusively(this, adbc -> {
-+                getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
++                getSession().getDataSource().limitRows(limit <= 0 || getSession().getDataSource().isSqlServer() && !isOnlyRead(query) ? 0 : Math.max(offset, 0) + limit);
 +                statement = getSession().getDataSource().createNativeStatement(queryId);
 +                copy = !update && limit <= 0 && getSession().getDataSource().isCopyAllowed() && isCopyable(query);
 +                if (copy) {
@@ -6466,6 +6871,11 @@ index 0000000..8db5732
 +        } catch (Exception e) {
 +            throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
 +        }
++    }
++
++    /** False for a statement that may change rows, or whose result is a text made of all rows. May be false for others. */
++    private static boolean isOnlyRead(@NotNull String query) {
++        return SELECT_START.matcher(query).matches() && !SQL_SERVER_CHANGE.matcher(query).find();
 +    }
 +
 +    /** True if PostgreSQL accepts the query in {@code COPY (...) TO STDOUT}. May be false for some that it accepts. */
@@ -6613,10 +7023,10 @@ index 0000000..8db5732
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
 new file mode 100644
-index 0000000..2b180d0
+index 0000000..474d328
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcTable.java
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,394 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -6744,8 +7154,9 @@ index 0000000..2b180d0
 +                    String catalogName = schema.getParentObject().getName();
 +                    Schema arrowSchema;
 +                    try {
-+                        // The ClickHouse driver reads only the default database, and has no types such as DateTime
-+                        arrowSchema = getDataSource().isClickHouse() ? readResultSchema() : adbc.getTableSchema(
++                        // The ClickHouse driver reads only the default database, and has no types such as DateTime.
++                        // The SQL Server one fails for a ROWVERSION column, and then waits forever for the next query
++                        arrowSchema = getDataSource().isClickHouse() || getDataSource().isSqlServer() ? readResultSchema() : adbc.getTableSchema(
 +                            catalogName.isEmpty() ? null : catalogName,
 +                            schema.getName().isEmpty() ? null : schema.getName(),
 +                            name);
@@ -6773,7 +7184,8 @@ index 0000000..2b180d0
 +
 +    @NotNull
 +    private Schema readResultSchema() throws Exception {
-+        String query = "SELECT * FROM " + getFullyQualifiedName(DBPEvaluationContext.DML) + " LIMIT 0";
++        String table = getFullyQualifiedName(DBPEvaluationContext.DML);
++        String query = getDataSource().isSqlServer() ? "SELECT TOP 0 * FROM " + table : "SELECT * FROM " + table + " LIMIT 0";
 +        try (AdbcStatement statement = getDataSource().createNativeStatement()) {
 +            statement.setSqlQuery(query);
 +            try (AdbcStatement.QueryResult result = statement.executeQuery()) {
@@ -6871,7 +7283,12 @@ index 0000000..2b180d0
 +        SQLUtils.appendQueryOrder(getDataSource(), query, null, dataFilter);
 +        // The database applies the limit. Without it, the PostgreSQL driver reads the whole table before the first row,
 +        // and DuckDB computes all of an unread result when the next query starts.
-+        if (maxRows > 0) {
++        if (maxRows > 0 && getDataSource().isSqlServer()) {
++            if (dataFilter == null || !dataFilter.hasOrdering()) {
++                query.append("\nORDER BY (SELECT NULL)"); // any order; SQL Server has no OFFSET without one
++            }
++            query.append("\nOFFSET ").append(Math.max(firstRow, 0)).append(" ROWS FETCH NEXT ").append(maxRows).append(" ROWS ONLY");
++        } else if (maxRows > 0) {
 +            boolean trino = getDataSource().isTrino(); // needs the offset first
 +            if (firstRow > 0 && trino) {
 +                query.append("\nOFFSET ").append(firstRow);
@@ -6910,7 +7327,7 @@ index 0000000..2b180d0
 +        @Nullable DBDDataFilter dataFilter,
 +        long flags
 +    ) throws DBException {
-+        try (DBCStatement statement = prepare(source, session, selectFrom("COUNT(*)", dataFilter).toString())) {
++        try (DBCStatement statement = prepare(source, session, selectFrom(getDataSource().isSqlServer() ? "COUNT_BIG(*)" : "COUNT(*)", dataFilter).toString())) {
 +            statement.executeStatement();
 +            try (DBCResultSet resultSet = statement.openResultSet()) {
 +                return resultSet.nextRow() ? CommonUtils.toLong(resultSet.getAttributeValue(0)) : 0;
