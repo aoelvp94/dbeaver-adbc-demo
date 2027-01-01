@@ -25,6 +25,7 @@ import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
+import org.jkiss.dbeaver.ext.adbc.arrow.SqlServerQuery;
 import org.jkiss.dbeaver.model.exec.DBCException;
 import org.jkiss.dbeaver.model.exec.DBCResultSet;
 import org.jkiss.dbeaver.model.exec.DBCStatementType;
@@ -53,6 +54,8 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private static final Pattern HAS_LIMIT = Pattern.compile("\\b(?:LIMIT|TOP|OFFSET|FETCH|FOR)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
 
+    private static final long MANY_ROWS = 10_000;
+
     private final String query;
     private final String queryId = AdbcNativeConnection.newId();
     // Read by the thread that cancels
@@ -67,6 +70,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private long limit;
     private int moneyScale;
     private boolean copy;
+    private SqlServerQuery sqlServerQuery;
     private final DBCStatementType type;
     private Throwable warning;
     private boolean update;
@@ -108,8 +112,10 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
                     statement.setSqlQuery(QUERY_END.matcher(query).replaceFirst("") + "\n");
                     return null;
                 }
+                // For a few rows it is not worth the time to ask for the types
+                sqlServerQuery = !update && (limit <= 0 || limit >= MANY_ROWS) ? getSession().getDataSource().describeSqlServer(query) : null;
                 statement.setSqlQuery(
-                    getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit)
+                    sqlServerQuery != null ? sqlServerQuery.sql() : getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit)
                         : getSession().getDataSource().isLimitAppended() ? appendLimit(query, offset, limit) : query);
                 return null;
             }, adbc -> {
@@ -117,8 +123,11 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
                     updatedRows = statement.executeUpdate().getAffectedRows();
                     return false;
                 }
-                queryResult = statement.executeQuery();
+                queryResult = executeQuery();
                 fields = getSession().getDataSource().describe(query, queryResult.getReader().getVectorSchemaRoot().getSchema().getFields());
+                if (sqlServerQuery != null) {
+                    fields = sqlServerQuery.describe(fields);
+                }
                 batches = new AdbcBatches(queryResult.getReader());
                 getSession().getDataSource().addResult(batches);
                 if (getSession().getDataSource().isResultBuffered()
@@ -132,6 +141,21 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
             throw e;
         } catch (Exception e) {
             throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
+        }
+    }
+
+    @NotNull
+    private QueryResult executeQuery() throws AdbcException {
+        try {
+            return statement.executeQuery();
+        } catch (AdbcException e) {
+            if (sqlServerQuery == null || isCancelled() || !String.valueOf(e.getMessage()).contains("RESULT SETS")) {
+                throw e;
+            }
+            log.debug("SQL Server did not convert the decimals of a query", e);
+            sqlServerQuery = null;
+            statement.setSqlQuery(query);
+            return statement.executeQuery();
         }
     }
 

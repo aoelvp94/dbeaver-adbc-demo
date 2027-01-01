@@ -137,12 +137,12 @@ Choose SQL Server and use a URI such as `mssql://host:1433?database=database`, w
 - Row limits use `SET ROWCOUNT`, only for statements that change no rows. The Data tab uses `OFFSET ... FETCH`.
 - The driver marks `DATETIME`, `DATETIME2` and `SMALLDATETIME` as UTC, although they have no time zone. The plugin shows them without one, and a `DATETIMEOFFSET` with its own offset. `SQL_VARIANT` values show as text.
 - By default, the driver encrypts only the login. The plugin adds `encrypt=true` to the URI, unless it already has the setting, and does not check the server's certificate, which is what the driver does too. To check it, add `encrypt=true&TrustServerCertificate=false`.
+- The driver takes three times as long as JDBC to read decimals. When a query reads all rows, as an export does, the plugin runs it inside `EXEC ... WITH RESULT SETS`, so that the server sends the bytes of `DECIMAL` and `MONEY` values, and makes the numbers itself. The plugin also asks for network packets of 16 KB instead of 4, unless the URI has a `packet size`. With both, the plugin is [about as fast as JDBC](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql); without, it was 0.7x.
 - Names go in brackets, and text with characters outside ASCII gets the `N` prefix. `GO` separates statements.
 
 Limits of the driver:
 
 - It cuts the last of the seven decimals of a second in `DATETIME2` and `DATETIMEOFFSET`. A filter by such a value finds nothing, and a row cannot be changed if its key has one.
-- It is slower than JDBC: 0.7x for 1M mixed rows, mostly because of decimal columns ([numbers](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql)).
 - A query with a `HIERARCHYID` column fails, and so does the Data tab of its table. `column.ToString()` in the query shows it.
 
 `local.bench.Servers mssql`, `local.bench.TableData mssql` and `local.bench.Edit mssql`, each with `<driver library> <uri>`, check this, with the tables of `bench/mssql.sql`.

@@ -522,6 +522,18 @@ public final class AdbcNativeConnection implements AutoCloseable {
         }
     }
 
+    /** How to read all rows of a SQL Server query in less time, or null to run the query as it is. */
+    public SqlServerQuery describeSqlServer(String query) {
+        if (!isSqlServer() || !SqlServerQuery.isSupported(query)) {
+            return null;
+        }
+        try {
+            return SqlServerQuery.of(query, readText(SqlServerQuery.DESCRIBE.formatted(SqlServerQuery.literal(query))));
+        } catch (AdbcException e) {
+            return null; // the query itself will show the error
+        }
+    }
+
     /** The ClickHouse driver cannot cancel, so this asks the server to stop the query. */
     public void killQuery(String queryId) throws AdbcException {
         try (AdbcConnection other = database.connect(); AdbcStatement statement = other.createStatement()) {

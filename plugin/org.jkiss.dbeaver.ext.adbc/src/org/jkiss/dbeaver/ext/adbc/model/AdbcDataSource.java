@@ -27,6 +27,7 @@ import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ext.adbc.AdbcConstants;
 import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
+import org.jkiss.dbeaver.ext.adbc.arrow.SqlServerQuery;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.DBPDataSourceInfo;
 import org.jkiss.dbeaver.model.DBPExclusiveResource;
@@ -172,12 +173,20 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         return uri + (query < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "sslmode=require";
     }
 
+    /** The driver asks for packets of 4 KB. The server allows up to 16383 bytes on an encrypted connection. */
+    @NotNull
+    private static String enlargeSqlServerPackets(@NotNull String uri) {
+        return Pattern.compile("[?&]packet(?: |\\+|%20)size=", Pattern.CASE_INSENSITIVE).matcher(uri).find() ? uri
+            : uri + (uri.indexOf('?') < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "packet+size=16383";
+    }
+
     /**
      * By default, the SQL Server driver encrypts only the login. This encrypts everything, unless the URI has the setting, and
      * accepts the certificate that a server makes for itself, as the driver does.
      */
     @NotNull
     static String encryptSqlServer(@NotNull String uri) {
+        uri = enlargeSqlServerPackets(uri);
         if (Pattern.compile("[?&]encrypt=", Pattern.CASE_INSENSITIVE).matcher(uri).find()) {
             return uri;
         }
@@ -478,6 +487,11 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     @NotNull
     List<Field> describe(@NotNull String query, @NotNull List<Field> fields) {
         return connection.describe(query, fields);
+    }
+
+    @Nullable
+    SqlServerQuery describeSqlServer(@NotNull String query) {
+        return connection.describeSqlServer(query);
     }
 
     void cancelNative(@NotNull org.apache.arrow.adbc.core.AdbcStatement statement, @NotNull String queryId) throws AdbcException {

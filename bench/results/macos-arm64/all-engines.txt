@@ -51,3 +51,13 @@ mssql      uniqueidentifier           81      102      107    16 ns/row     0.8x
 again:                                  1398     1616     1974   358 ns/row     0.7x   min 1112 1554 1824
 not encrypted, both:                    1139     1500     1772   272 ns/row     0.6x   min 998 1451 1623
 without the decimal column:             1252     1067     1355   288 ns/row     0.9x   min 1120 959 1182
+
+SQL Server, with larger packets and the decimals as bytes, load average 8 to 15
+mssql      wide_1m                  1403     1541     1304  -237 ns/row     1.1x   min 1286 1492 1239
+mssql      wide_1m                  1426     1540     1251  -288 ns/row     1.1x   min 1194 1462 1224
+mssql      wide_1m                  1223     1571     1279  -293 ns/row     1.0x   min 1125 1464 1241
+mssql      wide_1m                  1034     1547     1272  -276 ns/row     0.8x   min 1025 1483 1197
+mssql      decimal(18,4)              74      219      122  -321 ns/row     0.6x   min 73 214 118
+mssql      decimal(38,10)             80      230      135  -314 ns/row     0.6x   min 76 216 116
+mssql      money                      80      194      126  -224 ns/row     0.6x   min 76 193 117
+The first two also converted columns in parallel, which was taken out.

@@ -1,9 +1,14 @@
 package local.bench;
 
+import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 import org.jkiss.dbeaver.ext.adbc.model.*;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.model.sql.SQLDialect;
 
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -85,12 +90,42 @@ public class Servers {
                     execute(session, "DROP TABLE #limited").close();
                 }
             });
+            // true: the decimals come as bytes, see SqlServerQuery
+            Map<String, Boolean> queries = new LinkedHashMap<>();
+            queries.put("SELECT * FROM (VALUES (CAST(0 AS DECIMAL(1,0)), CAST(-0.01 AS DECIMAL(5,2)), CAST(4294967295 AS DECIMAL(10,0)), CAST(-9223372036854775807 AS DECIMAL(19,0)), "
+                + "CAST(-99999999999999999999999999999.999999999 AS DECIMAL(38,9)), CAST(-922337203685477.5808 AS MONEY), CAST(214748.3647 AS SMALLMONEY)), "
+                + "(9, 999.99, 4294967296, 9223372036854775808, 99999999999999999999999999999.999999999, 922337203685477.5807, -214748.3648), (-9, 0, -1, 0, 0.000000001, 0, 0), "
+                + "(NULL, NULL, NULL, NULL, NULL, NULL, NULL)) AS t (a, b, c, d, e, f, g)", true);
+            queries.put("SELECT id, bo, ti, si, bi, de, d18, d38, mo, sm, r, dp, c, v, vm, nc, nv, nm, da, t0, t3, t6, t7, dt, sd, d0, d2, ms_d7, o0, o6, ms_o7, u, b, vb, vbm FROM types_all ORDER BY id DESC", true);
+            queries.put("SELECT * FROM types_all", false); // has types that WITH RESULT SETS does not get
+            queries.put("SELECT CAST(1.5 AS NUMERIC(5,3)) AS [a]]b], 'it''s' AS [c d], NCHAR(55357) + NCHAR(56832) AS e, CAST(NCHAR(26085) AS VARCHAR(10)) COLLATE Latin1_General_100_CI_AS_SC_UTF8 AS f, "
+                + "CAST(NCHAR(1078) COLLATE Cyrillic_General_CI_AS AS VARCHAR(10)) AS g -- a comment", true);
+            queries.put("WITH q AS (SELECT CAST(i AS DECIMAL(9,2)) AS i FROM " + db.rows.formatted("5") + ") SELECT i, i FROM q UNION ALL SELECT 7, (SELECT MAX(i) FROM q) ORDER BY 1 DESC;", true);
+            queries.put("SELECT CAST(1 AS MONEY)", false); // no name
+            queries.put("SELECT CAST(1 AS MONEY) AS a SELECT CAST(2 AS MONEY) AS b", false);
+            queries.put("SELECT 1.5 AS a, 'x\\\ny' AS b", false); // SQL Server removes the backslash and the line break from the text, also inside another one
+            queries.put("SELECT a FROM #decimals", true);
+            check("decimals of all rows are the same as those of a few", () -> {
+                try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
+                    execute(session, "SELECT CAST(2.50 AS DECIMAL(9,2)) AS a INTO #decimals").close();
+                    for (Map.Entry<String, Boolean> query : queries.entrySet()) {
+                        java.lang.reflect.Field field = AdbcDataSource.class.getDeclaredField("connection");
+                        field.setAccessible(true);
+                        boolean converted = ((AdbcNativeConnection) field.get(ds)).describeSqlServer(query.getKey()) != null;
+                        if (converted != query.getValue()) throw new IllegalStateException("converted: " + converted + ", " + query.getKey());
+                        List<String> few = describe(session, query.getKey(), 9000), all = describe(session, query.getKey(), 0);
+                        for (int i = 0; i < few.size(); i++) MySql.expect(few.get(i), i < all.size() ? all.get(i) : "the end");
+                        MySql.expect(few.size(), all.size());
+                    }
+                    execute(session, "DROP TABLE #decimals").close();
+                }
+            });
             check("the connection is encrypted", () -> MySql.expect("TRUE",
                 String.valueOf(one(ds, "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id = @@SPID"))));
         }
         check("closing a large result early does not read the rest", () -> {
             try (DBCSession session = session(ds, DBeaverHarness.MONITOR)) {
-                DBCStatement st = execute(session, "SELECT i, " + repeat + "('x', 300) AS x FROM " + db.rows.formatted("1000000"));
+                DBCStatement st = execute(session, "SELECT i, " + (sqlServer ? "CAST(i AS DECIMAL(18,2)) AS d, " : "") + repeat + "('x', 300) AS x FROM " + db.rows.formatted("1000000"));
                 DBCResultSet rs = st.openResultSet();
                 if (!rs.nextRow()) throw new IllegalStateException("no rows");
                 long start = System.nanoTime();
@@ -125,6 +160,32 @@ public class Servers {
             st.setLimit(0, 2);
             st.executeStatement();
         }
+    }
+
+    /** A line for each column, then one for each value. */
+    static List<String> describe(DBCSession session, String sql, long limit) throws Exception {
+        List<String> lines = new ArrayList<>();
+        DBCStatement st = session.prepareStatement(DBCStatementType.QUERY, sql, false, false, false);
+        try {
+            st.setLimit(0, limit);
+            st.executeStatement();
+            try (DBCResultSet rs = st.openResultSet()) {
+                int count = rs.getMeta().getAttributes().size();
+                for (DBCAttributeMetaData a : rs.getMeta().getAttributes()) {
+                    lines.add(a.getName() + " " + a.getFullTypeName() + " " + a.getTypeID() + " " + a.getDataKind() + " " + a.getPrecision() + " " + a.getScale()
+                        + " " + a.getMaxLength() + " " + a.isRequired());
+                }
+                while (rs.nextRow()) {
+                    for (int i = 0; i < count; i++) {
+                        Object value = rs.getAttributeValue(i);
+                        lines.add(i + ": " + (value instanceof byte[] bytes ? HexFormat.of().formatHex(bytes) : value));
+                    }
+                }
+            }
+        } finally {
+            st.close();
+        }
+        return lines;
     }
 
     static Object one(AdbcDataSource ds, String sql) throws Exception {
