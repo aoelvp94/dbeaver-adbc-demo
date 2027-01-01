@@ -212,6 +212,44 @@ public final class AdbcNativeConnection implements AutoCloseable {
         return "Snowflake".equals(productName);
     }
 
+    public boolean isDuckDB() {
+        return "duckdb".equalsIgnoreCase(productName);
+    }
+
+    public boolean isSQLite() {
+        return "SQLite".equalsIgnoreCase(productName);
+    }
+
+    /** True for the databases where changing rows was tested. */
+    public boolean isEditable() {
+        return copySupported || isMySQL() || isDuckDB() || isSQLite();
+    }
+
+    /** The columns of the primary key of a table, or none, in one of the databases of {@link #isEditable}. */
+    public List<String> readPrimaryKey(String catalog, String schema, String table) throws AdbcException {
+        String query;
+        if (postgresql) {
+            query = "SELECT a.attname::text FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indrelid"
+                + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+                + " JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY (i.indkey)"
+                + " WHERE i.indisprimary AND n.nspname = " + quote(schema) + " AND c.relname = " + quote(table) + " ORDER BY a.attnum";
+        } else if (isMySQL()) {
+            query = "SELECT column_name FROM information_schema.key_column_usage WHERE constraint_name = 'PRIMARY' AND table_schema = "
+                + quote(catalog) + " AND table_name = " + quote(table) + " ORDER BY ordinal_position";
+        } else if (isDuckDB()) {
+            query = "SELECT unnest(constraint_column_names) FROM duckdb_constraints() WHERE constraint_type = 'PRIMARY KEY' AND database_name = "
+                + quote(catalog) + " AND schema_name = " + quote(schema) + " AND table_name = " + quote(table);
+        } else {
+            query = "SELECT name FROM pragma_table_info(" + quote(table) + (catalog.isEmpty() ? "" : ", " + quote(catalog))
+                + ") WHERE pk > 0 ORDER BY pk";
+        }
+        return readText(query).stream().map(row -> row.get(0)).toList();
+    }
+
+    private String quote(String value) {
+        return "'" + (isMySQL() ? value.replace("\\", "\\\\") : value).replace("'", "''") + "'";
+    }
+
     public boolean isSpark() {
         return "Apache Spark".equals(productName);
     }
@@ -391,7 +429,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
 
     /** The ClickHouse driver connects with the first query, and does not tell the version. */
     private void readClickHouseInfo() throws AdbcException {
-        List<String> row = readClickHouse(
+        List<String> row = readText(
             "SELECT version(), timezone(), toString(count()) FROM system.settings WHERE name = 'output_format_arrow_unsupported_types'").get(0);
         productName = "ClickHouse";
         productVersion = row.get(0);
@@ -400,7 +438,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
     }
 
     /** Reads a result that has only text columns. */
-    private List<List<String>> readClickHouse(String query) throws AdbcException {
+    private List<List<String>> readText(String query) throws AdbcException {
         try (AdbcStatement statement = createStatement()) {
             statement.setSqlQuery(query);
             List<List<String>> rows = new ArrayList<>();
@@ -428,10 +466,10 @@ public final class AdbcNativeConnection implements AutoCloseable {
     /** The ClickHouse driver does not list objects. A database is a catalog without schemas, as for MySQL. */
     public List<AdbcObjects.CatalogInfo> readClickHouseTables() throws AdbcException {
         Map<String, List<AdbcObjects.TableInfo>> tables = new LinkedHashMap<>();
-        for (List<String> row : readClickHouse("SELECT name FROM system.databases WHERE name != 'INFORMATION_SCHEMA' ORDER BY name")) {
+        for (List<String> row : readText("SELECT name FROM system.databases WHERE name != 'INFORMATION_SCHEMA' ORDER BY name")) {
             tables.put(row.get(0), new ArrayList<>());
         }
-        for (List<String> row : readClickHouse(
+        for (List<String> row : readText(
             "SELECT database, name, if(engine LIKE '%View', 'VIEW', 'TABLE') FROM system.tables WHERE NOT is_temporary ORDER BY database, name")) {
             List<AdbcObjects.TableInfo> database = tables.get(row.get(0));
             if (database != null) {
@@ -453,7 +491,7 @@ public final class AdbcNativeConnection implements AutoCloseable {
         }
         try {
             // The line break ends a trailing comment
-            List<List<String>> columns = readClickHouse("DESCRIBE TABLE (" + query + "\n)");
+            List<List<String>> columns = readText("DESCRIBE TABLE (" + query + "\n)");
             return ClickHouseTypes.addTypes(fields, columns, clickHouseZone);
         } catch (AdbcException e) {
             return fields;

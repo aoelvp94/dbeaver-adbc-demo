@@ -61,7 +61,7 @@ public class AdbcSession extends AbstractSession {
         boolean updatable,
         boolean returnGeneratedKeys
     ) {
-        return new AdbcStatement(this, query);
+        return new AdbcStatement(this, query, type);
     }
 
     @Override

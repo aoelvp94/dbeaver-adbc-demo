@@ -37,6 +37,8 @@ import org.jkiss.dbeaver.model.impl.AbstractDataSource;
 import org.jkiss.dbeaver.model.impl.AbstractExecutionContext;
 import org.jkiss.dbeaver.model.impl.SimpleExclusiveLock;
 import org.jkiss.dbeaver.model.meta.Association;
+import org.jkiss.dbeaver.model.net.DBWHandlerConfiguration;
+import org.jkiss.dbeaver.model.net.DBWHandlerType;
 import org.jkiss.dbeaver.model.qm.QMUtils;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 import org.jkiss.dbeaver.model.sql.SQLDialect;
@@ -182,6 +184,9 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             }
         });
         String database = CommonUtils.notEmpty(connectionInfo.getDatabaseName());
+        if (!driver.isEmbedded()) {
+            database = applyNetworkHandlers(database, connectionInfo);
+        }
         String user = CommonUtils.notEmpty(connectionInfo.getUserName());
         String password = CommonUtils.notEmpty(connectionInfo.getUserPassword());
         if (POSTGRESQL_URI.matcher(database).lookingAt()) {
@@ -229,7 +234,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
             throw new DBException(
                 "The Spark ADBC driver returns at most 65536 rows over Thrift, without an error. Connect with Spark Connect instead (api=connect).");
         }
-        info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion());
+        info = new AdbcDataSourceInfo(driverLib, connection.getProductName(), connection.getProductVersion(), connection.isEditable());
         if (connection.isMySQL()) {
             dialect = new AdbcMySQLDialect();
         } else if (connection.isRedshift()) {
@@ -243,6 +248,30 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
         } else if ("Apache DataFusion".equals(connection.getProductName())) {
             dialect = new AdbcDataFusionDialect();
         }
+    }
+
+    /**
+     * Has the driver connect to the local end of a tunnel that DBeaver has opened. A proxy works only for Java code, so
+     * with one the driver would connect past it without a word.
+     */
+    @NotNull
+    static String applyNetworkHandlers(@NotNull String uri, @NotNull DBPConnectionConfiguration connectionInfo) throws DBException {
+        String result = uri;
+        for (DBWHandlerConfiguration handler : connectionInfo.getHandlers()) {
+            if (!handler.isEnabled()) {
+                continue;
+            }
+            if (handler.getType() == DBWHandlerType.PROXY) {
+                throw new DBException("ADBC drivers do not use the proxy of the connection settings. Turn it off to connect directly.");
+            }
+            if (handler.getType() == DBWHandlerType.TUNNEL) {
+                if (AdbcServerAddress.of(uri) == null) {
+                    throw new DBException("A tunnel needs a database URI with one server and its port");
+                }
+                result = new AdbcServerAddress(connectionInfo.getHostName(), CommonUtils.toInt(connectionInfo.getHostPort())).replaceIn(uri);
+            }
+        }
+        return result;
     }
 
     /**
@@ -354,6 +383,34 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     boolean isLimitAppended() {
         return connection != null && (connection.isRedshift() || connection.isTrino() || connection.isSpark()
             || connection.isGizmoSQL() || connection.isBigQuery());
+    }
+
+    /** True for the databases where changing rows was tested. */
+    boolean isEditable() {
+        return connection != null && connection.isEditable();
+    }
+
+    @NotNull
+    List<String> readPrimaryKey(@NotNull String catalog, @NotNull String schema, @NotNull String table) throws AdbcException {
+        return connection.readPrimaryKey(catalog, schema, table);
+    }
+
+    @NotNull
+    String getBinaryLiteral(@NotNull byte[] bytes) {
+        String hex = HexFormat.of().formatHex(bytes);
+        if (isSQLite() || isMySQL()) {
+            return "x'" + hex + "'";
+        }
+        // Without a type, as DuckDB also returns BIT and BIGNUM as bytes: it refuses this for them instead of storing another value
+        return isResultBuffered() ? "'\\x" + hex + "'" : "'" + hex.replaceAll("..", "\\\\x$0") + "'";
+    }
+
+    boolean isMySQL() {
+        return connection != null && connection.isMySQL();
+    }
+
+    boolean isSQLite() {
+        return connection != null && connection.isSQLite();
     }
 
     boolean isTrino() {
@@ -684,8 +741,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     @Override
     public Object getDataSourceFeature(String featureId) {
         if (FEATURE_DATA_IMPORT.equals(featureId)) {
-            // Tables do not implement DBSDataManipulator, so DBeaver can't write to them
-            return false;
+            return isEditable();
         }
         return super.getDataSourceFeature(featureId);
     }
@@ -693,7 +749,7 @@ public class AdbcDataSource extends AbstractDataSource implements DBSInstance, D
     @NotNull
     @Override
     public DBPDataSourceInfo getInfo() {
-        return info == null ? new AdbcDataSourceInfo("?", null, null) : info;
+        return info == null ? new AdbcDataSourceInfo("?", null, null, false) : info;
     }
 
     @NotNull

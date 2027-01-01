@@ -30,12 +30,14 @@ public class AdbcDataSourceInfo extends AbstractDataSourceInfo {
     private final String driverName;
     private final String productName;
     private final String productVersion;
+    private final boolean editable;
 
     /** The product name and version are null if the driver does not know them. */
-    public AdbcDataSourceInfo(@NotNull String driverName, @Nullable String productName, @Nullable String productVersion) {
+    public AdbcDataSourceInfo(@NotNull String driverName, @Nullable String productName, @Nullable String productVersion, boolean editable) {
         this.driverName = driverName;
         this.productName = productName;
         this.productVersion = productVersion;
+        this.editable = editable;
     }
 
     @Override
@@ -43,9 +45,10 @@ public class AdbcDataSourceInfo extends AbstractDataSourceInfo {
         return false;
     }
 
+    /** The plugin does not change tables, only their rows. But if this is true, the table editor does not save rows either. */
     @Override
     public boolean isReadOnlyMetaData() {
-        return true;
+        return !editable;
     }
 
     @Override
@@ -121,6 +124,12 @@ public class AdbcDataSourceInfo extends AbstractDataSourceInfo {
     @Override
     public boolean supportsBatchUpdates() {
         return false;
+    }
+
+    /** The only constraints are primary keys. Not all drivers say that their columns are not nullable. */
+    @Override
+    public boolean supportsNullableUniqueConstraints() {
+        return true;
     }
 
     @Override

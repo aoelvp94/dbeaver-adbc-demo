@@ -18,9 +18,11 @@ package org.jkiss.dbeaver.ext.adbc.ui;
 
 import org.eclipse.jface.dialogs.IDialogPage;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
+import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Label;
@@ -56,6 +58,7 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
     private Text addressText;
     private Text entrypointText;
     private Text databaseOptionText;
+    private Button installButton;
     private Label loginHint;
     private Composite page;
     private boolean loading;
@@ -76,6 +79,10 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
         Composite library = UIUtils.createTitledComposite(page, "ADBC driver", 2, GridData.FILL_HORIZONTAL);
         UIUtils.createControlLabel(library, "Driver library");
         libraryText = createFileField(library, "ADBC driver library");
+        UIUtils.createEmptyLabel(library, 1, 1);
+        installButton = UIUtils.createPushButton(library, "Install driver...", null, SelectionListener.widgetSelectedAdapter(
+            e -> AdbcDriverInstaller.install(getInstallableDriver())));
+        installButton.setToolTipText("Download the driver with dbc, the ADBC driver manager");
         entrypointText = createTextField(library, "Entrypoint", customControls);
         entrypointText.setMessage("Empty: found by the driver manager");
         databaseOptionText = createTextField(library, "Database option", customControls);
@@ -131,7 +138,16 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
         return site.getDriver().isEmbedded();
     }
 
+    /** The driver that the connection finds by its name, or an empty text if it uses a library file. */
+    @NotNull
+    private String getInstallableDriver() {
+        String library = libraryText.getText().trim();
+        String driver = library.isEmpty() ? defaultValue(AdbcConstants.PARAM_DRIVER) : library;
+        return AdbcDriverInstaller.isDriverName(driver) ? driver : "";
+    }
+
     private void changed() {
+        installButton.setEnabled(!getInstallableDriver().isEmpty());
         if (!loading) {
             site.updateButtons();
         }
@@ -170,7 +186,7 @@ public class AdbcConnectionPage extends ConnectionPageWithAuth implements IDialo
         } finally {
             loading = false;
         }
-        site.updateButtons();
+        changed();
     }
 
     @Override

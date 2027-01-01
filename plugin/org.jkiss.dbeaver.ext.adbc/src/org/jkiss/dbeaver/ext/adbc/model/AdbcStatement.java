@@ -27,9 +27,11 @@ import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
 import org.jkiss.dbeaver.model.exec.DBCException;
 import org.jkiss.dbeaver.model.exec.DBCResultSet;
+import org.jkiss.dbeaver.model.exec.DBCStatementType;
 import org.jkiss.dbeaver.model.impl.AbstractStatement;
 import org.jkiss.dbeaver.model.qm.QMUtils;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.runtime.DBWorkbench;
 
 import java.util.List;
 import java.util.regex.Pattern;
@@ -63,13 +65,26 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     private long limit;
     private int moneyScale;
     private boolean copy;
+    private final DBCStatementType type;
+    private Throwable warning;
+    private boolean update;
+    private long updatedRows = -1;
 
-    AdbcStatement(@NotNull AdbcSession session, @NotNull String query) {
+    AdbcStatement(@NotNull AdbcSession session, @NotNull String query, @NotNull DBCStatementType type) {
         super(session);
+        this.type = type;
         this.query = query;
         if (isQMLoggingEnabled()) {
             QMUtils.getDefaultHandler().handleStatementOpen(this);
         }
+    }
+
+    /** A statement that changes rows and returns none, so that the driver tells how many. */
+    @NotNull
+    static AdbcStatement forUpdate(@NotNull AdbcSession session, @NotNull String query) {
+        AdbcStatement statement = new AdbcStatement(session, query, DBCStatementType.QUERY);
+        statement.update = true;
+        return statement;
     }
 
     @Nullable
@@ -84,7 +99,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
             return getSession().getDataSource().executeExclusively(this, adbc -> {
                 getSession().getDataSource().limitRows(limit <= 0 ? 0 : Math.max(offset, 0) + limit);
                 statement = getSession().getDataSource().createNativeStatement(queryId);
-                copy = limit <= 0 && getSession().getDataSource().isCopyAllowed() && isCopyable(query);
+                copy = !update && limit <= 0 && getSession().getDataSource().isCopyAllowed() && isCopyable(query);
                 if (copy) {
                     AdbcNativeConnection.useCopy(statement);
                     // The line break ends a trailing comment
@@ -96,6 +111,10 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
                         : getSession().getDataSource().isLimitAppended() ? appendLimit(query, offset, limit) : query);
                 return null;
             }, adbc -> {
+                if (update) {
+                    updatedRows = statement.executeUpdate().getAffectedRows();
+                    return false;
+                }
                 queryResult = statement.executeQuery();
                 fields = getSession().getDataSource().describe(query, queryResult.getReader().getVectorSchemaRoot().getSchema().getFields());
                 batches = new AdbcBatches(queryResult.getReader());
@@ -169,7 +188,7 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
 
     @Override
     public long getUpdateRowCount() {
-        return queryResult == null ? -1 : queryResult.getAffectedRows();
+        return update ? updatedRows : queryResult == null ? -1 : queryResult.getAffectedRows();
     }
 
     @Override
@@ -186,7 +205,22 @@ public class AdbcStatement extends AbstractStatement<AdbcSession> {
     @Nullable
     @Override
     public Throwable[] getStatementWarnings() {
-        return null;
+        Throwable[] warnings = warning == null ? null : new Throwable[]{warning};
+        warning = null;
+        return warnings;
+    }
+
+    /**
+     * Tells the user that a result ended early. If some rows were read, DBeaver's SQL editor shows them as if they were
+     * all: it writes the error only to its log. The data tab and exports show it themselves.
+     */
+    void reportIncompleteResult(long rows, @NotNull DBCException error) {
+        if (rows == 0 || isCancelled() || type != DBCStatementType.SCRIPT || !getSession().getPurpose().isUser()) {
+            return;
+        }
+        String message = "The result is incomplete. The error came after " + rows + " rows:\n\n" + error.getMessage();
+        warning = new DBCException(message, error); // for the output panel
+        DBWorkbench.getPlatformUI().showWarningMessageBox("Incomplete result", message);
     }
 
     @Override
