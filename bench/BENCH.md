@@ -310,10 +310,11 @@ Both drivers returned the same values in `wide_1m` and in the public table `samp
 | MariaDB 11.4 | 1678 (1526) | 1484 (1470) | 1605 (1533) | 1.0x |
 | Trino 484 | 2411 (2321) | 2411 (2294) | 2381 (2281) | 1.0x |
 | DataFusion 0.30 | no official driver | 3 (3) | 124 (107) | |
+| SQL Server 2022, measured on 2027-01-01 | 1295 (1225) | 1669 (1600) | 1834 (1766) | 0.7x |
 | Databricks, over the internet | 7615 (6332) | 9261 (8234) | 8518 (8336) | 0.9x |
 | Redshift, over the internet, 200,000 rows | 7073 (6857) | 7213 (5296) | 5638 (5222) | 1.3x, within the noise |
 
-JDBC drivers: PostgreSQL 42.7.14, MySQL 26.10.0, MariaDB 4.0.0, ClickHouse 0.11.3, Trino 484, Flight SQL 20.0.0 the Hive driver 2.3.10 that comes with Spark, Databricks 3.5.0 and Redshift 2.3.1, with their default settings. ADBC drivers: the versions in `scripts/drivers.json`. Raw output: `results/macos-arm64/all-engines.txt`.
+JDBC drivers: PostgreSQL 42.7.14, MySQL 26.10.0, MariaDB 4.0.0, ClickHouse 0.11.3, Trino 484, Flight SQL 20.0.0 the Hive driver 2.3.10 that comes with Spark, Databricks 3.5.0, Redshift 2.3.1 and SQL Server 13.6.3, with their default settings. ADBC drivers: the versions in `scripts/drivers.json`. Raw output: `results/macos-arm64/all-engines.txt`.
 
 - **ClickHouse** compresses its answers over HTTP with one thread. The server takes 1.2 s for this result with compression and 0.4 s without. If the address is `localhost`, `127.0.0.1` or `[::1]`, the plugin turns compression off, but the "driver alone" column does not. Through a proxy that limits the speed, the driver alone took:
 
@@ -327,6 +328,7 @@ JDBC drivers: PostgreSQL 42.7.14, MySQL 26.10.0, MariaDB 4.0.0, ClickHouse 0.11.
 - **Trino** has the same problem: read with a script, the server takes 2.6 s with gzip and 0.9 s without. The driver does not let the plugin change it.
 - **MySQL and MariaDB** send rows, and the driver builds the Arrow columns. MySQL's own client reads this table in 0.7 s and the ADBC driver in 1.5 s. Batches of 8192 rows instead of 1000 save 7 to 10%. The plugin does not use them, because the driver has no limit in bytes and a batch of large BLOBs would take 8 times the memory.
 - **Spark**: the JDBC driver took 8.3 s for 300,000 rows of this table, so about 28 s for 1M. It ran inside the container, because through Docker's network on the Mac it was 5 times slower. The number of rows per request and the authentication made no difference. ADBC uses Spark Connect, which sends Arrow, through Docker's network.
+- **SQL Server** is slower than with JDBC, and the time is the driver's. Most of it goes to decimals: 300,000 values of `DECIMAL(18,4)` take it 238 ms and JDBC 79 ms, and `DECIMAL(38,10)` and `MONEY` are alike. Without the decimal column, the driver alone took 1067 ms instead of 1616, and the plugin 1355 ms against 1252 with JDBC (0.9x). Other types take about as long as with JDBC or up to 25% longer, except `DATETIMEOFFSET` (1.3x). Without encryption on either side it was 0.6x. The server's image is for x86 and ran emulated, and the computer was busy, so the ratios say more than the times.
 - **Databricks and Redshift**: most of the time is the network, and it varies: the driver alone was slower than the plugin, which cannot be. So these two show no gain, and Databricks may be a little slower. A test next to the servers would say more.
 - **DataFusion** runs in the same process and hands over its columns without a copy. So the 124 ms are the plugin's own cost for 11M values.
 

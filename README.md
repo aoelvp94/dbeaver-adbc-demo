@@ -142,6 +142,7 @@ Choose SQL Server and use a URI such as `mssql://host:1433?database=database`, w
 Limits of the driver:
 
 - It cuts the last of the seven decimals of a second in `DATETIME2` and `DATETIMEOFFSET`. A filter by such a value finds nothing, and a row cannot be changed if its key has one.
+- It is slower than JDBC: 0.7x for 1M mixed rows, mostly because of decimal columns ([numbers](bench/BENCH.md#mysql-mariadb-clickhouse-trino-spark-and-flight-sql)).
 - A query with a `HIERARCHYID` column fails, and so does the Data tab of its table. `column.ToString()` in the query shows it.
 
 `local.bench.Servers mssql`, `local.bench.TableData mssql` and `local.bench.Edit mssql`, each with `<driver library> <uri>`, check this, with the tables of `bench/mssql.sql`.
