@@ -952,10 +952,10 @@ index 0000000..05291ad
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
 new file mode 100644
-index 0000000..b5c9dde
+index 0000000..f6d81e4
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/AdbcNativeConnection.java
-@@ -0,0 +1,572 @@
+@@ -0,0 +1,584 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -1477,6 +1477,18 @@ index 0000000..b5c9dde
 +            return ClickHouseTypes.addTypes(fields, columns, clickHouseZone);
 +        } catch (AdbcException e) {
 +            return fields;
++        }
++    }
++
++    /** How to read all rows of a SQL Server query in less time, or null to run the query as it is. */
++    public SqlServerQuery describeSqlServer(String query) {
++        if (!isSqlServer() || !SqlServerQuery.isSupported(query)) {
++            return null;
++        }
++        try {
++            return SqlServerQuery.of(query, readText(SqlServerQuery.DESCRIBE.formatted(SqlServerQuery.literal(query))));
++        } catch (AdbcException e) {
++            return null; // the query itself will show the error
 +        }
 +    }
 +
@@ -3032,12 +3044,145 @@ index 0000000..6eeed89
 +        }
 +    }
 +}
+diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerQuery.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerQuery.java
+new file mode 100644
+index 0000000..4ab36ae
+--- /dev/null
++++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerQuery.java
+@@ -0,0 +1,127 @@
++/*
++ * DBeaver - Universal Database Manager
++ * Copyright (C) 2010-2026 DBeaver Corp and others
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.jkiss.dbeaver.ext.adbc.arrow;
++
++import org.apache.arrow.vector.types.pojo.ArrowType;
++import org.apache.arrow.vector.types.pojo.Field;
++import org.apache.arrow.vector.types.pojo.FieldType;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.regex.Pattern;
++
++/**
++ * A SQL Server query whose decimals come as the bytes that the server keeps them in. The driver needs about three times as
++ * long for a DECIMAL or MONEY value as for those bytes. {@code EXEC ... WITH RESULT SETS} has the server convert them,
++ * without changes to the query itself.
++ *
++ * @param sql the statement to run
++ * @param decimals for each column, its type, or null if the column stays as it is
++ */
++public record SqlServerQuery(String sql, List<Decimal> decimals) {
++
++    /** Lists the columns of the query in the string literal %s. */
++    static final String DESCRIBE = "SELECT ISNULL(name, ''), ISNULL(system_type_name, ''), ISNULL(collation_name, ''), CAST(is_nullable AS VARCHAR(1)), CAST(precision AS VARCHAR(3)), "
++        + "CAST(scale AS VARCHAR(3)) FROM sys.dm_exec_describe_first_result_set(%s, NULL, 0) ORDER BY column_ordinal";
++
++    private static final Pattern DECIMAL_TYPE = Pattern.compile("(?:decimal|numeric)\\(.*|money|smallmoney");
++    private static final Pattern OTHER_TYPE = Pattern.compile(
++        "(?:bigint|int|smallint|tinyint|bit|float|real|date|time|datetime|datetime2|smalldatetime|datetimeoffset|char|varchar|nchar|nvarchar"
++            + "|binary|varbinary|uniqueidentifier)(?:\\(.*)?");
++
++    private static final Pattern TEXT_OR_COMMENT = Pattern.compile(
++        "'(?:[^']|'')*+'|\"(?:[^\"]|\"\")*+\"|\\[(?:[^]]|]])*+]|--[^\\n]*|/\\*(?:[^*]|\\*(?!/))*+\\*/");
++    private static final Pattern PARENTHESES = Pattern.compile("\\([^()]*\\)");
++    private static final Pattern NEXT_SELECT = Pattern.compile("\\b(?:UNION(?:\\s+ALL)?|EXCEPT|INTERSECT)\\s+SELECT\\b", Pattern.CASE_INSENSITIVE);
++    private static final Pattern SELECT = Pattern.compile("\\bSELECT\\b", Pattern.CASE_INSENSITIVE);
++    private static final Pattern OTHER_STATEMENT = Pattern.compile(
++        ";|/\\*|\\*/|\\b(?:INTO|INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|SET|USE|DECLARE|CREATE|ALTER|DROP|TRUNCATE|IF|WHILE|BEGIN|COMMIT|ROLLBACK|PRINT"
++            + "|WAITFOR|DBCC|GRANT|REVOKE|FOR)\\b", Pattern.CASE_INSENSITIVE);
++    // SQL Server removes them from a string
++    private static final Pattern CONTINUED_LINE = Pattern.compile("\\\\\\r?\\n");
++
++    /** The type of a column that comes as bytes. */
++    public record Decimal(String typeName, int precision, int scale) {
++    }
++
++    /** True for a single query. May be false for some of them, which then run as they are. */
++    static boolean isSupported(String query) {
++        if (CONTINUED_LINE.matcher(query).find()) {
++            return false;
++        }
++        String outer = TEXT_OR_COMMENT.matcher(query).replaceAll(" x ").strip().replaceFirst(";+\\z", "");
++        for (String inner = null; !outer.equals(inner); ) {
++            inner = outer;
++            if (OTHER_STATEMENT.matcher(inner).find()) {
++                return false;
++            }
++            outer = PARENTHESES.matcher(inner).replaceAll(" x ");
++        }
++        return SELECT.matcher(NEXT_SELECT.matcher(outer).replaceAll(" ")).results().count() == 1;
++    }
++
++    static String literal(String query) {
++        return "N'" + query.replace("'", "''") + "'";
++    }
++
++    /** @param columns the result of {@link #DESCRIBE}. Returns null if the query has no decimals or has to run as it is. */
++    static SqlServerQuery of(String query, List<List<String>> columns) {
++        List<Decimal> decimals = new ArrayList<>();
++        StringBuilder types = new StringBuilder();
++        for (List<String> column : columns) {
++            String name = column.get(0);
++            String type = column.get(1);
++            if (name.isEmpty() || type.isEmpty()) { // for example, a type made with .NET
++                return null;
++            }
++            boolean decimal = DECIMAL_TYPE.matcher(type).matches();
++            if (!decimal && !OTHER_TYPE.matcher(type).matches()) {
++                return null;
++            }
++            decimals.add(decimal ? new Decimal(type.replace("numeric", "decimal").toUpperCase(Locale.ENGLISH),
++                Integer.parseInt(column.get(4)), Integer.parseInt(column.get(5))) : null);
++            types.append(types.isEmpty() ? "" : ", ").append('[').append(name.replace("]", "]]")).append("] ")
++                .append(!decimal ? type : type.equals("money") ? "varbinary(8)" : type.equals("smallmoney") ? "varbinary(4)" : "varbinary(20)")
++                // Without it, text would be converted to the code page of the database
++                .append(decimal || column.get(2).isEmpty() ? "" : " COLLATE " + column.get(2))
++                .append("0".equals(column.get(3)) ? " NOT NULL" : " NULL");
++        }
++        return decimals.stream().allMatch(d -> d == null) ? null
++            : new SqlServerQuery("EXEC (" + literal(query) + ") WITH RESULT SETS ((" + types + "))", decimals);
++    }
++
++    /** The columns as the query itself has them. {@link SqlServerTypes#converter} makes numbers of their bytes. */
++    public List<Field> describe(List<Field> fields) {
++        List<Field> result = new ArrayList<>();
++        for (int i = 0; i < fields.size(); i++) {
++            Field field = fields.get(i);
++            Decimal decimal = decimals.get(i);
++            if (decimal != null) {
++                Map<String, String> metadata = new HashMap<>(field.getMetadata());
++                metadata.put(SqlServerTypes.TYPE, decimal.typeName);
++                metadata.put(SqlServerTypes.BYTES, "true");
++                field = new Field(field.getName(), new FieldType(
++                    field.isNullable(), new ArrowType.Decimal(decimal.precision, decimal.scale, 128), null, metadata), null);
++            }
++            result.add(field);
++        }
++        return result;
++    }
++}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerTypes.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerTypes.java
 new file mode 100644
-index 0000000..156522c
+index 0000000..3d313ca
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/arrow/SqlServerTypes.java
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,171 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -3059,6 +3204,8 @@ index 0000000..156522c
 +import org.apache.arrow.vector.types.pojo.ArrowType;
 +import org.apache.arrow.vector.types.pojo.Field;
 +
++import java.lang.invoke.MethodHandles;
++import java.lang.invoke.VarHandle;
 +import java.math.BigDecimal;
 +import java.math.BigInteger;
 +import java.nio.ByteBuffer;
@@ -3073,24 +3220,62 @@ index 0000000..156522c
 +import java.util.HexFormat;
 +import java.util.Set;
 +import java.util.UUID;
++import java.util.function.UnaryOperator;
 +
 +/** SQL Server types. The driver puts their names in the metadata of the columns. */
-+final class SqlServerTypes {
++public final class SqlServerTypes {
++
++    static final String TYPE = "MSSQL:type";
++    /** In the metadata of a decimal that comes as bytes, see {@link SqlServerQuery}. */
++    static final String BYTES = "dbeaver.bytes";
 +
 +    private static final Set<String> LOCAL_TIMES = Set.of("DATETIME", "DATETIME2", "SMALLDATETIME");
++
++    private static final VarHandle INT_LITTLE = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
++    private static final VarHandle LONG_LITTLE = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
++    private static final VarHandle INT_BIG = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
++    private static final VarHandle LONG_BIG = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
 +
 +    private SqlServerTypes() {
 +    }
 +
 +    /** The type as SQL Server names it, or null for other databases. */
 +    private static String typeName(Field field) {
-+        return field.getMetadata() == null ? null : field.getMetadata().get("MSSQL:type");
++        return field.getMetadata() == null ? null : field.getMetadata().get(TYPE);
 +    }
 +
 +    /** True for dates with a time that have no time zone. The driver says that they are in UTC. */
 +    static boolean isLocalTime(Field field) {
 +        String type = typeName(field);
 +        return type != null && LOCAL_TIMES.contains(type);
++    }
++
++    /** Converts the values of a column that {@link SqlServerQuery} has changed. Null for others. */
++    public static UnaryOperator<Object> converter(Field field) {
++        if (field.getMetadata() == null || !field.getMetadata().containsKey(BYTES)) {
++            return null;
++        }
++        return typeName(field).endsWith("MONEY") ? value -> money((byte[]) value) : value -> decimal((byte[]) value);
++    }
++
++    /** A number of 1/10000, the highest byte first. */
++    private static BigDecimal money(byte[] bytes) {
++        return BigDecimal.valueOf(bytes.length == 4 ? (int) INT_BIG.get(bytes, 0) : (long) LONG_BIG.get(bytes, 0), 4);
++    }
++
++    /** The precision, the scale, a 0, 1 if the number is not negative, and the digits as a number, the lowest byte first. */
++    static BigDecimal decimal(byte[] bytes) {
++        int scale = bytes[1];
++        boolean negative = bytes[3] == 0;
++        if (bytes.length == 8 || bytes.length == 12 && (long) LONG_LITTLE.get(bytes, 4) >= 0) {
++            long value = bytes.length == 8 ? (int) INT_LITTLE.get(bytes, 4) & 0xFFFFFFFFL : (long) LONG_LITTLE.get(bytes, 4);
++            return BigDecimal.valueOf(negative ? -value : value, scale);
++        }
++        byte[] digits = new byte[bytes.length - 4];
++        for (int i = 0; i < digits.length; i++) {
++            digits[i] = bytes[bytes.length - 1 - i];
++        }
++        return new BigDecimal(new BigInteger(negative ? -1 : 1, digits), scale);
 +    }
 +
 +    static boolean isVariant(Field field) {
@@ -4105,10 +4290,10 @@ index 0000000..94ef011
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
 new file mode 100644
-index 0000000..9bb3037
+index 0000000..386fffe
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcDataSource.java
-@@ -0,0 +1,1048 @@
+@@ -0,0 +1,1062 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -4138,6 +4323,7 @@ index 0000000..9bb3037
 +import org.jkiss.dbeaver.ext.adbc.AdbcConstants;
 +import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 +import org.jkiss.dbeaver.ext.adbc.arrow.AdbcObjects;
++import org.jkiss.dbeaver.ext.adbc.arrow.SqlServerQuery;
 +import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 +import org.jkiss.dbeaver.model.DBPDataSourceInfo;
 +import org.jkiss.dbeaver.model.DBPExclusiveResource;
@@ -4283,12 +4469,20 @@ index 0000000..9bb3037
 +        return uri + (query < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "sslmode=require";
 +    }
 +
++    /** The driver asks for packets of 4 KB. The server allows up to 16383 bytes on an encrypted connection. */
++    @NotNull
++    private static String enlargeSqlServerPackets(@NotNull String uri) {
++        return Pattern.compile("[?&]packet(?: |\\+|%20)size=", Pattern.CASE_INSENSITIVE).matcher(uri).find() ? uri
++            : uri + (uri.indexOf('?') < 0 ? "?" : uri.endsWith("?") || uri.endsWith("&") ? "" : "&") + "packet+size=16383";
++    }
++
 +    /**
 +     * By default, the SQL Server driver encrypts only the login. This encrypts everything, unless the URI has the setting, and
 +     * accepts the certificate that a server makes for itself, as the driver does.
 +     */
 +    @NotNull
 +    static String encryptSqlServer(@NotNull String uri) {
++        uri = enlargeSqlServerPackets(uri);
 +        if (Pattern.compile("[?&]encrypt=", Pattern.CASE_INSENSITIVE).matcher(uri).find()) {
 +            return uri;
 +        }
@@ -4589,6 +4783,11 @@ index 0000000..9bb3037
 +    @NotNull
 +    List<Field> describe(@NotNull String query, @NotNull List<Field> fields) {
 +        return connection.describe(query, fields);
++    }
++
++    @Nullable
++    SqlServerQuery describeSqlServer(@NotNull String query) {
++        return connection.describeSqlServer(query);
 +    }
 +
 +    void cancelNative(@NotNull org.apache.arrow.adbc.core.AdbcStatement statement, @NotNull String queryId) throws AdbcException {
@@ -5754,10 +5953,10 @@ index 0000000..1fc5f03
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
 new file mode 100644
-index 0000000..afe4982
+index 0000000..53ef361
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcResultSet.java
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,234 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -5786,6 +5985,7 @@ index 0000000..afe4982
 +import org.jkiss.dbeaver.ext.adbc.arrow.ArrowValues;
 +import org.jkiss.dbeaver.ext.adbc.arrow.ClickHouseTypes;
 +import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
++import org.jkiss.dbeaver.ext.adbc.arrow.SqlServerTypes;
 +
 +import java.util.ArrayList;
 +import java.util.List;
@@ -5868,10 +6068,13 @@ index 0000000..afe4982
 +                    values[row] = PostgresTypes.money(values[row], moneyScale);
 +                }
 +            }
-+            UnaryOperator<Object> clickHouse = ClickHouseTypes.converter(attributes.get(index).getArrowField());
-+            if (clickHouse != null) {
++            UnaryOperator<Object> converter = ClickHouseTypes.converter(attributes.get(index).getArrowField());
++            if (converter == null) {
++                converter = SqlServerTypes.converter(attributes.get(index).getArrowField());
++            }
++            if (converter != null) {
 +                for (int row = 0; row < values.length; row++) {
-+                    values[row] = values[row] == null ? null : clickHouse.apply(values[row]);
++                    values[row] = values[row] == null ? null : converter.apply(values[row]);
 +                }
 +            }
 +        }
@@ -6732,10 +6935,10 @@ index 0000000..6c9d6b1
 +}
 diff --git a/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
 new file mode 100644
-index 0000000..03c0d1c
+index 0000000..a68d57e
 --- /dev/null
 +++ b/plugins/org.jkiss.dbeaver.ext.adbc/src/org/jkiss/dbeaver/ext/adbc/model/AdbcStatement.java
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,309 @@
 +/*
 + * DBeaver - Universal Database Manager
 + * Copyright (C) 2010-2026 DBeaver Corp and others
@@ -6763,6 +6966,7 @@ index 0000000..03c0d1c
 +import org.jkiss.dbeaver.Log;
 +import org.jkiss.dbeaver.ext.adbc.arrow.AdbcNativeConnection;
 +import org.jkiss.dbeaver.ext.adbc.arrow.PostgresTypes;
++import org.jkiss.dbeaver.ext.adbc.arrow.SqlServerQuery;
 +import org.jkiss.dbeaver.model.exec.DBCException;
 +import org.jkiss.dbeaver.model.exec.DBCResultSet;
 +import org.jkiss.dbeaver.model.exec.DBCStatementType;
@@ -6791,6 +6995,8 @@ index 0000000..03c0d1c
 +    private static final Pattern HAS_LIMIT = Pattern.compile("\\b(?:LIMIT|TOP|OFFSET|FETCH|FOR)\\b", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern QUERY_END = Pattern.compile("[\\s;]+\\z");
 +
++    private static final long MANY_ROWS = 10_000;
++
 +    private final String query;
 +    private final String queryId = AdbcNativeConnection.newId();
 +    // Read by the thread that cancels
@@ -6805,6 +7011,7 @@ index 0000000..03c0d1c
 +    private long limit;
 +    private int moneyScale;
 +    private boolean copy;
++    private SqlServerQuery sqlServerQuery;
 +    private final DBCStatementType type;
 +    private Throwable warning;
 +    private boolean update;
@@ -6846,8 +7053,10 @@ index 0000000..03c0d1c
 +                    statement.setSqlQuery(QUERY_END.matcher(query).replaceFirst("") + "\n");
 +                    return null;
 +                }
++                // For a few rows it is not worth the time to ask for the types
++                sqlServerQuery = !update && (limit <= 0 || limit >= MANY_ROWS) ? getSession().getDataSource().describeSqlServer(query) : null;
 +                statement.setSqlQuery(
-+                    getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit)
++                    sqlServerQuery != null ? sqlServerQuery.sql() : getSession().getDataSource().isResultBuffered() ? limitRows(query, offset, limit)
 +                        : getSession().getDataSource().isLimitAppended() ? appendLimit(query, offset, limit) : query);
 +                return null;
 +            }, adbc -> {
@@ -6855,8 +7064,11 @@ index 0000000..03c0d1c
 +                    updatedRows = statement.executeUpdate().getAffectedRows();
 +                    return false;
 +                }
-+                queryResult = statement.executeQuery();
++                queryResult = executeQuery();
 +                fields = getSession().getDataSource().describe(query, queryResult.getReader().getVectorSchemaRoot().getSchema().getFields());
++                if (sqlServerQuery != null) {
++                    fields = sqlServerQuery.describe(fields);
++                }
 +                batches = new AdbcBatches(queryResult.getReader());
 +                getSession().getDataSource().addResult(batches);
 +                if (getSession().getDataSource().isResultBuffered()
@@ -6870,6 +7082,21 @@ index 0000000..03c0d1c
 +            throw e;
 +        } catch (Exception e) {
 +            throw new DBCException(e.getMessage(), e, getSession().getExecutionContext());
++        }
++    }
++
++    @NotNull
++    private QueryResult executeQuery() throws AdbcException {
++        try {
++            return statement.executeQuery();
++        } catch (AdbcException e) {
++            if (sqlServerQuery == null || isCancelled() || !String.valueOf(e.getMessage()).contains("RESULT SETS")) {
++                throw e;
++            }
++            log.debug("SQL Server did not convert the decimals of a query", e);
++            sqlServerQuery = null;
++            statement.setSqlQuery(query);
++            return statement.executeQuery();
 +        }
 +    }
 +

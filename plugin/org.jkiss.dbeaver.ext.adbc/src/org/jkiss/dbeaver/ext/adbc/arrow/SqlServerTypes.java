@@ -19,6 +19,8 @@ package org.jkiss.dbeaver.ext.adbc.arrow;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -33,24 +35,62 @@ import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /** SQL Server types. The driver puts their names in the metadata of the columns. */
-final class SqlServerTypes {
+public final class SqlServerTypes {
+
+    static final String TYPE = "MSSQL:type";
+    /** In the metadata of a decimal that comes as bytes, see {@link SqlServerQuery}. */
+    static final String BYTES = "dbeaver.bytes";
 
     private static final Set<String> LOCAL_TIMES = Set.of("DATETIME", "DATETIME2", "SMALLDATETIME");
+
+    private static final VarHandle INT_LITTLE = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle LONG_LITTLE = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle INT_BIG = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
+    private static final VarHandle LONG_BIG = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
 
     private SqlServerTypes() {
     }
 
     /** The type as SQL Server names it, or null for other databases. */
     private static String typeName(Field field) {
-        return field.getMetadata() == null ? null : field.getMetadata().get("MSSQL:type");
+        return field.getMetadata() == null ? null : field.getMetadata().get(TYPE);
     }
 
     /** True for dates with a time that have no time zone. The driver says that they are in UTC. */
     static boolean isLocalTime(Field field) {
         String type = typeName(field);
         return type != null && LOCAL_TIMES.contains(type);
+    }
+
+    /** Converts the values of a column that {@link SqlServerQuery} has changed. Null for others. */
+    public static UnaryOperator<Object> converter(Field field) {
+        if (field.getMetadata() == null || !field.getMetadata().containsKey(BYTES)) {
+            return null;
+        }
+        return typeName(field).endsWith("MONEY") ? value -> money((byte[]) value) : value -> decimal((byte[]) value);
+    }
+
+    /** A number of 1/10000, the highest byte first. */
+    private static BigDecimal money(byte[] bytes) {
+        return BigDecimal.valueOf(bytes.length == 4 ? (int) INT_BIG.get(bytes, 0) : (long) LONG_BIG.get(bytes, 0), 4);
+    }
+
+    /** The precision, the scale, a 0, 1 if the number is not negative, and the digits as a number, the lowest byte first. */
+    static BigDecimal decimal(byte[] bytes) {
+        int scale = bytes[1];
+        boolean negative = bytes[3] == 0;
+        if (bytes.length == 8 || bytes.length == 12 && (long) LONG_LITTLE.get(bytes, 4) >= 0) {
+            long value = bytes.length == 8 ? (int) INT_LITTLE.get(bytes, 4) & 0xFFFFFFFFL : (long) LONG_LITTLE.get(bytes, 4);
+            return BigDecimal.valueOf(negative ? -value : value, scale);
+        }
+        byte[] digits = new byte[bytes.length - 4];
+        for (int i = 0; i < digits.length; i++) {
+            digits[i] = bytes[bytes.length - 1 - i];
+        }
+        return new BigDecimal(new BigInteger(negative ? -1 : 1, digits), scale);
     }
 
     static boolean isVariant(Field field) {
